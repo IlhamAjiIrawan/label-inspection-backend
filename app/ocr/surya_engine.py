@@ -59,6 +59,22 @@ def get_surya_models():
         return _det_model, _det_processor, _rec_model, _rec_processor
 
 
+def _resolve_surya_langs(langs: list[str] | None = None) -> list[str]:
+    """Ambil daftar bahasa Surya dari argumen atau SURYA_OCR_LANGS_LIST (tanpa hardcode 'en')."""
+    if langs:
+        cleaned = [str(l).strip().lower() for l in langs if str(l).strip()]
+        if cleaned:
+            return cleaned
+    try:
+        from app.config import SURYA_OCR_LANGS_LIST
+
+        if SURYA_OCR_LANGS_LIST:
+            return list(SURYA_OCR_LANGS_LIST)
+    except Exception:
+        pass
+    return ["en", "tr", "sl", "hr", "sr", "el", "ru", "bg", "kk", "ar"]
+
+
 def extract_from_bytes(image_bytes: bytes, langs: list[str] | None = None) -> dict:
     """Ekstrak teks dari raw bytes gambar menggunakan Surya OCR."""
     t0 = time.perf_counter()
@@ -71,7 +87,7 @@ def extract_from_bytes(image_bytes: bytes, langs: list[str] | None = None) -> di
     img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     t_decode = time.perf_counter() - t_dec0
 
-    active_langs = langs or ["en"]
+    active_langs = _resolve_surya_langs(langs)
 
     t_inf0 = time.perf_counter()
     predictions = run_ocr(
@@ -106,6 +122,7 @@ def extract_from_bytes(image_bytes: bytes, langs: list[str] | None = None) -> di
     return {
         "lines": lines,
         "confidence": avg_conf,
+        "langs": active_langs,
         "timings": {
             "load_s": round(t_load, 4),
             "decode_s": round(t_decode, 4),

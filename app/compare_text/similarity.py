@@ -23,6 +23,7 @@ from difflib import SequenceMatcher
 from collections import Counter
 from typing import Optional
 import re
+import unicodedata
 
 try:
     from rapidfuzz import fuzz as _rf_fuzz
@@ -89,17 +90,41 @@ MAX_COMPARE_LINES = 200      # truncate line-matching loop
 
 _PUNCT_EDGE = ".,:;/-()\"'"
 
+# Karakter kontrol arah RTL/zero-width (umum pada OCR Arab) + harakat/tatweel Arab
+_BIDI_CTRL_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_ARABIC_MARKS_RE = re.compile(r"[\u0640\u064b-\u065f\u0670]")
+# Penyatuan varian bentuk huruf Arab/Persia dari hasil OCR (Farsi Yeh ی/ى -> ي, Kaf ک -> ك, Alef أ/إ/آ -> ا)
+_ARABIC_CHAR_MAP = str.maketrans({
+    "\u06cc": "\u064a",
+    "\u0649": "\u064a",
+    "\u06a9": "\u0643",
+    "\u0623": "\u0627",
+    "\u0625": "\u0627",
+    "\u0622": "\u0627",
+})
+
+
+def _normalize_unicode(s: str) -> str:
+    """Normalisasi NFKC + bersihkan kontrol RTL/zero-width + samakan varian huruf & harakat Arab."""
+    if not s:
+        return ""
+    t = unicodedata.normalize("NFKC", s)
+    t = _BIDI_CTRL_RE.sub("", t)
+    t = _ARABIC_MARKS_RE.sub("", t)
+    t = t.translate(_ARABIC_CHAR_MAP)
+    return t
+
 
 def normalize_text(s: str) -> str:
-    """Normalisasi teks penuh: uppercase + collapse whitespace (plan §6.1)."""
-    return " ".join((s or "").upper().split())
+    """Normalisasi teks penuh: NFKC + uppercase + collapse whitespace (plan §6.1)."""
+    return " ".join(_normalize_unicode(s or "").upper().split())
 
 
 def line_tokens(line: str) -> set:
     """Token 1 baris: pecah spasi, kupas tanda baca tepi umum OCR."""
     return {
         t.strip(_PUNCT_EDGE).strip()
-        for t in (line or "").upper().split()
+        for t in _normalize_unicode(line or "").upper().split()
         if t.strip(_PUNCT_EDGE).strip()
     }
 
@@ -111,6 +136,7 @@ _PUNCT_ALL = re.compile(r'[^\w\s]', re.UNICODE)
 def normalize_canonical(s: str, keep_decimal: bool = True) -> str:
     """Normalisasi toleran tanda baca/spasi untuk scoring compare.
 
+    - Normalisasi Unicode NFKC (menyatukan Arabic Presentation Forms & aksen)
     - Uppercase + collapse whitespace (seperti normalize_text), PLUS:
     - Semua punctuation (.,:;/-()"', dll) diubah jadi spasi lalu di-collapse,
       sehingga perbedaan titik/koma/strip di tepi token ("PT." vs "PT",
@@ -122,7 +148,7 @@ def normalize_canonical(s: str, keep_decimal: bool = True) -> str:
     TIDAK PERNAH raise (gagal -> "").
     """
     try:
-        t = (s or "").upper()
+        t = _normalize_unicode(s or "").upper()
         if keep_decimal:
             # Satukan koma desimal ala Indonesia ("1,5" -> "1.5") dulu,
             # lalu hapus titik yang BUKAN desimal (tepi token / non-digit).
@@ -144,7 +170,7 @@ def normalize_token(token: str) -> str:
 
     Dipakai oleh line_tokens_v2 (improvement presisi).
     """
-    t = (token or "").upper().strip()
+    t = _normalize_unicode(token or "").upper().strip()
     # Strip semua non-alphanumeric
     t = _PUNCT_ALL.sub("", t)
     return t.strip()
@@ -470,8 +496,8 @@ def _build_diff_details(
     TIDAK PERNAH raise — dibungkus try/except.
     """
     try:
-        ref_lines = [ln.strip() for ln in (ref_text or "").upper().splitlines() if ln.strip()]
-        slot_lines = [ln.strip() for ln in (slot_text or "").upper().splitlines() if ln.strip()]
+        ref_lines = [_normalize_unicode(ln.strip()).upper() for ln in (ref_text or "").splitlines() if ln.strip()]
+        slot_lines = [_normalize_unicode(ln.strip()).upper() for ln in (slot_text or "").splitlines() if ln.strip()]
 
         if not ref_lines and not slot_lines:
             return [], 0

@@ -128,6 +128,12 @@ RAPIDOCR_TEXT_SCORE = float(os.getenv("RAPIDOCR_TEXT_SCORE", "0.5"))
 RAPIDOCR_UNCLIP_RATIO = float(os.getenv("RAPIDOCR_UNCLIP_RATIO", "1.6"))
 
 # ---------------------------------------------------------------------------
+# Surya OCR Multi-Aksara (Latin, Yunani, Sirilik, Arab)
+# ---------------------------------------------------------------------------
+SURYA_OCR_LANGS = os.getenv("SURYA_OCR_LANGS", "en,tr,sl,hr,sr,el,ru,bg,kk,ar").strip()
+SURYA_OCR_LANGS_LIST = [ln.strip().lower() for ln in SURYA_OCR_LANGS.split(",") if ln.strip()] or ["en"]
+
+# ---------------------------------------------------------------------------
 # OCR Optimization Plan (2026-10-02 / OCR_OPTIMIZATION_PLAN R1-R10)
 # Semua opt-in via .env; default = perilaku lama (nol regresi).
 # 6-core target: OCR_WORKERS=2, INTRA auto = core//workers = 3.

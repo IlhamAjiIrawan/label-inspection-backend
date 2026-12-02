@@ -77,6 +77,27 @@ CASES = [
     # Kata tambahan (bukan typo) = beda konten → FAIL via gate.
     ("kata_tambahan", "PT MAJU JAYA", "PT MAJU JAYA ABADI",
      ["PT MAJU JAYA ABADI"], "FAIL", "content_mismatch"),
+    # MULTI-AKSARA (2026-11-27 / Pilar B L4): Yunani (EL), Sirilik (BG/RU/KK), Arab (AR)
+    ("greek_cyrillic_ok",
+     "EL: ΕΜΠΡΟΣ ΦΟΔΡΑ 87% ΠΟΛΥΑΜΙΔΙΟ\nRU: ПЕРЕДНЯЯ СТОРОНА 100% ПОЛИЭСТЕР",
+     "EL: ΕΜΠΡΟΣ ΦΟΔΡΑ 87% ΠΟΛΥΑΜΙΔΙΟ\nRU: ПЕРЕДНЯЯ СТОРОНА 100% ПОЛИЭСТЕР",
+     ["EL: ΕΜΠΡΟΣ ΦΟΔΡΑ 87% ΠΟΛΥΑΜΙΔΙΟ", "RU: ПЕРЕДНЯЯ СТОРОНА 100% ПОЛИЭСТЕР"],
+     "PASS", None),
+    ("arabic_nfkc_ok",
+     "100% بوليمتر",
+     "100% ﺑﻮﻟﯿﻤﺘﺮ\u200f",
+     ["100% ﺑﻮﻟﯿﻤﺘﺮ\u200f"],
+     "PASS", None),
+    ("arabic_harakat_ok",
+     "خامة أمامية 87% نايلون",
+     "خَامَةٌ أَمَامِيَّةٌ 87% نَايْلُون",
+     ["خَامَةٌ أَمَامِيَّةٌ 87% نَايْلُون"],
+     "PASS", None),
+    ("cyrillic_diff_fail",
+     "BG: ПРЕДНИЦА 87% НАЙЛОН 13% ЕЛАСТАН",
+     "BG: ПОДКЛАДКА 100% ХЛОПОК",
+     ["BG: ПОДКЛАДКА 100% ХЛОПОК"],
+     "FAIL", None),
 ]
 
 

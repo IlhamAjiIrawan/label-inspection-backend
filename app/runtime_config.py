@@ -63,11 +63,11 @@ VALID_OCR_PROFILES = {
     },
     "surya": {
         "name": "Surya OCR (Multilingual Transformer)",
-        "description": "Arsitektur SegFormer + Transformer untuk dokumen ekspor dan 90+ bahasa internasional.",
+        "description": "SegFormer + Transformer offline untuk multi-aksara ekspor (Latin, Yunani EL, Sirilik RU/BG/KK, Arab AR).",
         "engine": "surya",
         "rec_model": "surya",
         "cascade": False,
-        "speed": "Lambat (~15-25 detik / 4 slot)",
+        "speed": "Lambat di CPU (~20-50 detik / crop)",
         "recommended": False,
     },
     "vitstr": {
