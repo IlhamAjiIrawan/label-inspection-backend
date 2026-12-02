@@ -17,6 +17,7 @@ API: RapidOCR()(path|ndarray|bytes) -> RapidOCROutput(boxes, txts, scores, elaps
 """
 
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -122,6 +123,19 @@ def _build_engine_params(rec_model_override: str | None = None) -> dict:
 def active_model_label(rec_model_override: str | None = None) -> dict:
     """Label konfigurasi model aktif (untuk JSON/health, aditif, bukan path file)."""
     rec_m = (rec_model_override or RAPIDOCR_REC_MODEL or "small").lower()
+    if rec_m == "multiscript":
+        from app import config as _cfg
+
+        base = getattr(_cfg, "RAPIDOCR_MULTISCRIPT_BASE", "latin") or "latin"
+        fbs = getattr(_cfg, "RAPIDOCR_MULTISCRIPT_FALLBACKS_LIST", ["cyrillic", "el", "arabic"])
+        return {
+            "det_model": f"{RAPIDOCR_DET_VERSION}_det_{RAPIDOCR_DET_MODEL}",
+            "rec_model": f"PP-OCRv5_multiscript({base}+{'+'.join(fbs)})",
+            "rec_lang": base,
+            "box_thresh": RAPIDOCR_BOX_THRESH,
+            "text_score": RAPIDOCR_TEXT_SCORE,
+            "unclip_ratio": RAPIDOCR_UNCLIP_RATIO,
+        }
     return {
         "det_model": f"{RAPIDOCR_DET_VERSION}_det_{RAPIDOCR_DET_MODEL}",
         "rec_model": f"{RAPIDOCR_REC_VERSION}_rec_{rec_m}",
@@ -156,6 +170,144 @@ def _get_tls_engine(rec_model: str):
                 _tls.engines_by_model[model_key] = _build_engine(model_key)
                 logger.info(f"[OCR ENGINE] Loaded thread-local RapidOCR ({model_key})")
     return _tls.engines_by_model[model_key]
+
+
+_MS_REC_LANG_MAP = {
+    "latin": "LATIN",
+    "cyrillic": "CYRILLIC",
+    "eslav": "ESLAV",
+    "el": "EL",
+    "arabic": "ARABIC",
+    "ch": "CH",
+    "korean": "KOREAN",
+    "japan": "JAPAN",
+    "th": "TH",
+}
+
+
+def _apply_common_onnx_params(params: dict) -> None:
+    """Isikan parameter deteksi, cls, dan thread ONNX standar ke dict params."""
+    from rapidocr.utils.typings import ModelType, OCRVersion
+    from app import config as _cfg
+
+    det_v = _VERSION_MAP.get((RAPIDOCR_DET_VERSION or "").upper(), "PPOCRV6")
+    det_m = _MODEL_MAP.get((RAPIDOCR_DET_MODEL or "").lower(), "SMALL")
+    params["Det.ocr_version"] = OCRVersion[det_v]
+    params["Det.model_type"] = ModelType[det_m]
+
+    try:
+        det_limit = int(getattr(_cfg, "OCR_DET_LIMIT_SIDE", 0) or 0)
+    except Exception:
+        det_limit = 0
+    if det_limit and det_limit > 0:
+        params["Det.limit_side_len"] = det_limit
+        params["Det.limit_type"] = "max"
+
+    try:
+        use_cls = bool(getattr(_cfg, "OCR_USE_CLS", True))
+    except Exception:
+        use_cls = True
+    params["Global.use_cls"] = use_cls
+
+    try:
+        intra = int(getattr(_cfg, "OCR_ORT_INTRA_THREADS", 0) or 0)
+        inter = int(getattr(_cfg, "OCR_ORT_INTER_THREADS", 1) or 1)
+    except Exception:
+        intra, inter = 0, 1
+    if intra and intra > 0:
+        params["EngineConfig.onnxruntime.intra_op_num_threads"] = intra
+    if inter and inter > 0:
+        params["EngineConfig.onnxruntime.inter_op_num_threads"] = inter
+
+
+def _get_tls_multiscript_base(base_lang: str = "latin"):
+    """Ambil/muat engine Det + Rec basis (1x per worker thread) untuk mode multi-aksara."""
+    if not hasattr(_tls, "ms_base_engines"):
+        _tls.ms_base_engines = {}
+    key = (base_lang or "latin").strip().lower()
+    if key not in _tls.ms_base_engines:
+        with _engine_lock:
+            if key not in _tls.ms_base_engines:
+                from rapidocr import RapidOCR
+                from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
+
+                params: dict = {
+                    "Global.use_det": True,
+                    "Global.use_rec": True,
+                }
+                _apply_common_onnx_params(params)
+                if key == "en":
+                    params["Rec.ocr_version"] = OCRVersion[_VERSION_MAP.get((RAPIDOCR_REC_VERSION or "").upper(), "PPOCRV6")]
+                    params["Rec.model_type"] = ModelType.SMALL
+                    params["Rec.lang_type"] = LangRec.EN
+                else:
+                    enum_name = _MS_REC_LANG_MAP.get(key, "LATIN")
+                    params["Rec.ocr_version"] = OCRVersion.PPOCRV5
+                    params["Rec.model_type"] = ModelType.MOBILE
+                    params["Rec.lang_type"] = LangRec[enum_name]
+
+                if OCR_MODEL_DIR and Path(OCR_MODEL_DIR).is_dir():
+                    params["Det.model_dir"] = str(Path(OCR_MODEL_DIR))
+                    params["Rec.model_dir"] = str(Path(OCR_MODEL_DIR))
+
+                eng = RapidOCR(params=params)
+                eng._load_det_model()
+                eng._load_rec_model()
+                _tls.ms_base_engines[key] = eng
+                logger.info(f"[OCR ENGINE] Loaded thread-local RapidOCR multiscript base ({key})")
+    return _tls.ms_base_engines[key]
+
+
+def _get_tls_rec_only(script_key: str):
+    """
+    Ambil/muat lazy sesi Rec-only (tanpa Det & tanpa Cls) per skrip aksara di worker thread ini.
+    Return None bila skrip tidak didukung atau dependensi opsionalnya (mis. python-bidi) belum ada.
+    """
+    if not hasattr(_tls, "ms_rec_engines"):
+        _tls.ms_rec_engines = {}
+    key = (script_key or "").strip().lower()
+    if key in _tls.ms_rec_engines:
+        return _tls.ms_rec_engines[key]
+
+    enum_name = _MS_REC_LANG_MAP.get(key)
+    if not enum_name:
+        return None
+
+    with _engine_lock:
+        if key in _tls.ms_rec_engines:
+            return _tls.ms_rec_engines[key]
+        try:
+            from rapidocr import RapidOCR
+            from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
+            from app import config as _cfg
+
+            params: dict = {
+                "Global.use_det": False,
+                "Global.use_cls": False,
+                "Global.use_rec": True,
+                "Rec.ocr_version": OCRVersion.PPOCRV5,
+                "Rec.model_type": ModelType.MOBILE,
+                "Rec.lang_type": LangRec[enum_name],
+            }
+            try:
+                intra = int(getattr(_cfg, "OCR_ORT_INTRA_THREADS", 0) or 0)
+                inter = int(getattr(_cfg, "OCR_ORT_INTER_THREADS", 1) or 1)
+            except Exception:
+                intra, inter = 0, 1
+            if intra and intra > 0:
+                params["EngineConfig.onnxruntime.intra_op_num_threads"] = intra
+            if inter and inter > 0:
+                params["EngineConfig.onnxruntime.inter_op_num_threads"] = inter
+
+            eng = RapidOCR(params=params)
+            rec_mod = eng._load_rec_model()
+            _tls.ms_rec_engines[key] = rec_mod
+            logger.info(f"[OCR ENGINE] Lazy-loaded RapidOCR Rec-only PP-OCRv5 ({key})")
+            return rec_mod
+        except Exception as e:
+            logger.warning(f"[OCR ENGINE] Gagal memuat Rec-only ({key}): {e}")
+            _tls.ms_rec_engines[key] = None
+            return None
 
 
 def get_ocr_engine():
@@ -227,21 +379,43 @@ def warmup_engines() -> bool:
             cv2.putText(dummy, "WARMUP 123", (20, 160), cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 0, 0), 3)
         except Exception:
             pass
+        def _warmup_one_worker():
+            from app import config as _cfg
+
+            is_ms = False
+            try:
+                from app.runtime_config import runtime_config
+
+                rc = runtime_config.get_config()
+                is_ms = (rc.get("ocr_engine") == "paddle" and rc.get("rapidocr_rec_model") == "multiscript")
+            except Exception:
+                is_ms = bool(getattr(_cfg, "RAPIDOCR_MULTISCRIPT_ENABLED", False))
+
+            if is_ms:
+                base_lang = getattr(_cfg, "RAPIDOCR_MULTISCRIPT_BASE", "latin") or "latin"
+                fb_langs = list(getattr(_cfg, "RAPIDOCR_MULTISCRIPT_FALLBACKS_LIST", ["cyrillic", "el", "arabic"]))
+                eng = _get_tls_multiscript_base(base_lang)
+                try:
+                    eng(dummy)
+                except Exception as e:
+                    logger.warning(f"Warmup inferensi multiscript gagal: {e}")
+                for skey in fb_langs:
+                    _get_tls_rec_only(skey)
+                return
+
+            fast, _ = _engines()
+            try:
+                fast(dummy)
+            except Exception as e:
+                logger.warning(f"Warmup inferensi gagal: {e}")
+
         # Coba warm-up paralel di tiap worker bila executor tersedia.
         try:
             from app.ocr.executor import OCR_EXECUTOR
             from app import config as _cfg
 
             n = max(1, int(getattr(_cfg, "OCR_WORKERS", 1) or 1))
-
-            def _w():
-                fast, _ = _engines()
-                try:
-                    fast(dummy)
-                except Exception as e:
-                    logger.warning(f"Warmup inferensi gagal: {e}")
-
-            futs = [OCR_EXECUTOR.submit(_w) for _ in range(n)]
+            futs = [OCR_EXECUTOR.submit(_warmup_one_worker) for _ in range(n)]
             for f in futs:
                 try:
                     f.result(timeout=120)
@@ -251,11 +425,7 @@ def warmup_engines() -> bool:
             return True
         except Exception:
             # Fallback: warm-up thread ini saja.
-            fast, _ = _engines()
-            try:
-                fast(dummy)
-            except Exception as e:
-                logger.warning(f"Warmup inferensi gagal: {e}")
+            _warmup_one_worker()
             return True
     except Exception as e:
         logger.warning(f"RapidOCR warmup_engines failed: {e}")
@@ -310,13 +480,23 @@ def _crop_box(img, box, pad: int = 4):
         return img
 
 
+_PERCENT_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s*%")
+
+
 def looks_critical(text: str) -> bool:
-    """True bila baris berpola kritis (batch/expiry/ukuran/angka) — R7."""
+    """True bila baris berpola kritis (batch/expiry/ukuran/angka non-persen) — R7."""
     try:
         t = (text or "").lower()
-        if any(k in t for k in ("batch", "exp", "mfg", "lot", "ml", "gr", "kg", "g ", "l ", "pcs")):
+        if any(k in t for k in ("batch", "exp", "mfg", "lot", "rn#", "ca#", "ml", "gr", "kg", "g ", "l ", "pcs")):
             return True
-        return any(c.isdigit() for c in t)
+        if not any(c.isdigit() for c in t):
+            return False
+        from app import config as _cfg
+
+        if getattr(_cfg, "RAPIDOCR_CASCADE_SKIP_PERCENT_NUMS", True):
+            t_no_pct = _PERCENT_RE.sub("", t)
+            return any(c.isdigit() for c in t_no_pct)
+        return True
     except Exception:
         return False
 
@@ -506,3 +686,215 @@ def extract_text_paddle(
         return parsed
     parsed = extract_from_bytes(data, rec_model=rec_model, cascade=cascade)
     return parsed
+
+
+def extract_multiscript_from_bytes(
+    image_bytes: bytes,
+    reference_text: str | None = None,
+    script_hints: set[str] | None = None,
+) -> dict:
+    """
+    Ekstrak teks multi-aksara cepat: 1x Deteksi (PP-OCRv6_det_small) + Pass-1 Latin
+    (latin_PP-OCRv5_rec_mobile) + Smart Script Routing ke PP-OCRv5 Rec-only
+    (cyrillic, el, arabic).
+
+    Jika `reference_text` atau `script_hints` diberikan (saat tahap /check),
+    hanya model skrip yang relevan yang dijalankan.
+    """
+    from app import config as _cfg
+    from app.ocr.script_router import (
+        detect_scripts_in_text,
+        plan_multiscript_routes,
+        select_best_fallback_candidate,
+    )
+    from rapidocr.ch_ppocr_rec import TextRecInput
+    from rapidocr.utils.process_img import map_boxes_to_original
+
+    t0 = time.perf_counter()
+    max_side = int(getattr(_cfg, "OCR_MAX_SIDE_PX", 0) or 0)
+    img, scale = decode_and_limit(image_bytes, max_side)
+    t_decode = time.perf_counter() - t0
+
+    base_lang = getattr(_cfg, "RAPIDOCR_MULTISCRIPT_BASE", "latin") or "latin"
+    fallback_langs = list(getattr(_cfg, "RAPIDOCR_MULTISCRIPT_FALLBACKS_LIST", ["cyrillic", "el", "arabic"]))
+    score_min = float(getattr(_cfg, "RAPIDOCR_SCRIPT_SCORE_MIN", 0.82) or 0.82)
+
+    hints = script_hints
+    if hints is None and reference_text is not None:
+        hints = detect_scripts_in_text(reference_text)
+
+    det_eng = _get_tls_multiscript_base(base_lang)
+    det_eng.update_params(
+        box_thresh=RAPIDOCR_BOX_THRESH,
+        text_score=RAPIDOCR_TEXT_SCORE,
+        unclip_ratio=RAPIDOCR_UNCLIP_RATIO,
+    )
+
+    t1 = time.perf_counter()
+    try:
+        ori_img = det_eng.load_img(img)
+        prep_img, op_record = det_eng.preprocess_img(ori_img)
+        crops, det_res = det_eng.detect_and_crop(prep_img, op_record)
+    except Exception as e:
+        t_det = time.perf_counter() - t1
+        logger.debug(f"[OCR MULTISCRIPT] Tidak ada box terdeteksi: {e}")
+        return {
+            "boxes": [],
+            "lines_raw": [],
+            "image_scale": round(float(scale), 4),
+            "scripts_used": [base_lang],
+            "timings": {
+                "decode_s": round(t_decode, 4),
+                "det_s": round(t_det, 4),
+                "cls_s": 0.0,
+                "rec_s": 0.0,
+                "route_s": 0.0,
+                "infer_s": round(t_det, 4),
+            },
+        }
+    t_det = time.perf_counter() - t1
+
+    t_cls0 = time.perf_counter()
+    if getattr(det_eng, "use_cls", False):
+        try:
+            crops, _ = det_eng.cls_and_rotate(crops)
+        except Exception:
+            pass
+    t_cls = time.perf_counter() - t_cls0
+
+    t_rec0 = time.perf_counter()
+    rec_lat = det_eng.recognize_txt(crops)
+    t_rec_base = time.perf_counter() - t_rec0
+
+    ori_h, ori_w = ori_img.shape[:2]
+    boxes_arr = (
+        map_boxes_to_original(det_res.boxes, op_record, ori_h, ori_w)
+        if det_res.boxes is not None
+        else []
+    )
+
+    rows = []
+    for i, (txt, sc) in enumerate(zip(rec_lat.txts, rec_lat.scores)):
+        pts = boxes_arr[i] if i < len(boxes_arr) else [[0.0, 0.0]]
+        y_min = float(min(p[1] for p in pts))
+        x_min = float(min(p[0] for p in pts))
+        rows.append(
+            {
+                "idx": i,
+                "crop": crops[i],
+                "box": [[float(x), float(y)] for x, y in pts],
+                "y_min": y_min,
+                "x_min": x_min,
+                "text": str(txt or "").strip(),
+                "score": float(sc or 0.0),
+                "script": base_lang,
+            }
+        )
+    rows.sort(key=lambda r: (round(r["y_min"] / 10), r["x_min"]))
+
+    t_route0 = time.perf_counter()
+    scripts_used = {base_lang}
+    if getattr(_cfg, "RAPIDOCR_MULTISCRIPT_ENABLED", True) and rows:
+        section_buckets, fallback_rows = plan_multiscript_routes(
+            rows,
+            available_fallbacks=fallback_langs,
+            script_hints=hints,
+            score_min=score_min,
+        )
+
+        # Jalankan 1 batched call per blok bahasa yang sudah pasti
+        for skey, sec_rows in section_buckets.items():
+            if not sec_rows:
+                continue
+            rec_mod = _get_tls_rec_only(skey)
+            if rec_mod is None:
+                continue
+            scripts_used.add(skey)
+            out = rec_mod(TextRecInput(img=[r["crop"] for r in sec_rows]))
+            for r, nt, ns in zip(sec_rows, out.txts, out.scores):
+                nt_s = str(nt or "").strip()
+                ns_f = float(ns or 0.0)
+                if nt_s:
+                    # Khusus blok Arab: arabic_PP-OCRv5 kadang menghilangkan atau mengubah angka
+                    # persentase Barat ("87%", "13%", "100%"). Jika Pass-1 Latin membacanya dengan
+                    # jelas namun hilang di output Arab, pertahankan token % tersebut agar inspeksi angka akurat.
+                    if skey == "arabic":
+                        lat_pcts = re.findall(r"\b\d{1,3}%", r["text"] or "")
+                        missing_pcts = [p for p in lat_pcts if p.rstrip("%") not in nt_s]
+                        if missing_pcts:
+                            nt_s = " ".join(missing_pcts) + " " + nt_s
+                    r["text"] = nt_s
+                    r["score"] = ns_f
+                    r["script"] = skey
+
+        # Jalankan selective fallback hanya untuk baris tak ber-header yang mencurigakan
+        if fallback_rows:
+            cands_by_idx: dict[int, list[tuple[str, float, str]]] = {r["idx"]: [] for r in fallback_rows}
+            fb_crops = [r["crop"] for r in fallback_rows]
+            fb_scripts = [s for s in fallback_langs if (hints is None or s in hints)]
+            for skey in fb_scripts:
+                rec_mod = _get_tls_rec_only(skey)
+                if rec_mod is None:
+                    continue
+                scripts_used.add(skey)
+                out = rec_mod(TextRecInput(img=fb_crops))
+                for r, nt, ns in zip(fallback_rows, out.txts, out.scores):
+                    nt_s = str(nt or "").strip()
+                    ns_f = float(ns or 0.0)
+                    if nt_s:
+                        cands_by_idx[r["idx"]].append((nt_s, ns_f, skey))
+
+            for r in fallback_rows:
+                best_txt, best_sc, best_sk = select_best_fallback_candidate(
+                    r["text"],
+                    r["score"],
+                    cands_by_idx[r["idx"]],
+                )
+                r["text"] = best_txt
+                r["score"] = best_sc
+                r["script"] = best_sk
+
+    t_route = time.perf_counter() - t_route0
+
+    # Filter panjang minimal & skor akhir mirip _parse_output()
+    final_rows = [
+        r for r in rows
+        if len(r["text"]) >= OCR_MIN_TEXT_LEN
+        and (r["score"] >= RAPIDOCR_TEXT_SCORE or r["script"] != base_lang)
+    ]
+
+    lines_raw = [
+        {"text": r["text"], "det_score": None, "rec_score": r["score"]}
+        for r in final_rows
+    ]
+    boxes_out = [r["box"] for r in final_rows]
+    t_total_infer = time.perf_counter() - t1
+
+    return {
+        "boxes": boxes_out,
+        "lines_raw": lines_raw,
+        "image_scale": round(float(scale), 4),
+        "scripts_used": sorted(scripts_used),
+        "timings": {
+            "decode_s": round(t_decode, 4),
+            "det_s": round(t_det, 4),
+            "cls_s": round(t_cls, 4),
+            "rec_s": round(t_rec_base + t_route, 4),
+            "route_s": round(t_route, 4),
+            "infer_s": round(t_total_infer, 4),
+        },
+    }
+
+
+def extract_multiscript_paddle(
+    image_path: str | Path,
+    reference_text: str | None = None,
+    script_hints: set[str] | None = None,
+) -> dict:
+    """Wrapper path untuk extract_multiscript_from_bytes."""
+    data = Path(image_path).read_bytes()
+    return extract_multiscript_from_bytes(
+        data,
+        reference_text=reference_text,
+        script_hints=script_hints,
+    )

@@ -127,6 +127,16 @@ RAPIDOCR_BOX_THRESH = float(os.getenv("RAPIDOCR_BOX_THRESH", "0.5"))
 RAPIDOCR_TEXT_SCORE = float(os.getenv("RAPIDOCR_TEXT_SCORE", "0.5"))
 RAPIDOCR_UNCLIP_RATIO = float(os.getenv("RAPIDOCR_UNCLIP_RATIO", "1.6"))
 
+# --- RapidOCR Multi-Aksara (M2-M3: 1x Det + Smart Script Router PP-OCRv5 ONNX) ---
+RAPIDOCR_MULTISCRIPT_ENABLED = os.getenv("RAPIDOCR_MULTISCRIPT_ENABLED", "true").lower() == "true"
+RAPIDOCR_MULTISCRIPT_BASE = (os.getenv("RAPIDOCR_MULTISCRIPT_BASE", "latin") or "latin").strip().lower()
+RAPIDOCR_MULTISCRIPT_FALLBACKS = os.getenv("RAPIDOCR_MULTISCRIPT_FALLBACKS", "cyrillic,el,arabic").strip()
+RAPIDOCR_MULTISCRIPT_FALLBACKS_LIST = [
+    s.strip().lower() for s in RAPIDOCR_MULTISCRIPT_FALLBACKS.split(",") if s.strip()
+] or ["cyrillic", "el", "arabic"]
+RAPIDOCR_SCRIPT_SCORE_MIN = float(os.getenv("RAPIDOCR_SCRIPT_SCORE_MIN", "0.82"))
+RAPIDOCR_CASCADE_SKIP_PERCENT_NUMS = os.getenv("RAPIDOCR_CASCADE_SKIP_PERCENT_NUMS", "true").lower() == "true"
+
 # ---------------------------------------------------------------------------
 # Surya OCR Multi-Aksara (Latin, Yunani, Sirilik, Arab)
 # ---------------------------------------------------------------------------

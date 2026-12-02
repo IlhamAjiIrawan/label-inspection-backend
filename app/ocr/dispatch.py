@@ -58,6 +58,8 @@ def extract_label_text_from_bytes(
     image_bytes: bytes,
     original_filename: str = "",
     ocr_profile: str | None = None,
+    reference_text: str | None = None,
+    script_hints: set[str] | None = None,
 ) -> dict:
     """
     Ekstrak teks dari bytes (R3) — tanpa tempfile.
@@ -78,16 +80,27 @@ def extract_label_text_from_bytes(
         pass
 
     if engine == "paddle":
-        from app.ocr.paddle_engine import active_model_label, extract_from_bytes
+        from app.ocr.paddle_engine import (
+            active_model_label,
+            extract_from_bytes,
+            extract_multiscript_from_bytes,
+        )
         from app.ocr.parser import build_paddle_result
 
-        raw = extract_from_bytes(image_bytes, rec_model=rec_model, cascade=cascade_on)
+        if rec_model == "multiscript":
+            raw = extract_multiscript_from_bytes(
+                image_bytes,
+                reference_text=reference_text,
+                script_hints=script_hints,
+            )
+        else:
+            raw = extract_from_bytes(image_bytes, rec_model=rec_model, cascade=cascade_on)
         built = build_paddle_result(raw["lines_raw"], OCR_DET_THRESHOLD, OCR_REC_THRESHOLD)
         try:
             lbl = active_model_label(rec_model_override=rec_model)
         except Exception:
             lbl = {"det_model": None, "rec_model": None}
-        return {
+        out_dict = {
             "engine": "rapidocr",
             "ocr_profile": profile_name,
             "raw_text": built["raw_text"],
@@ -103,6 +116,9 @@ def extract_label_text_from_bytes(
             "image_scale": raw.get("image_scale", 1.0),
             "timings": raw.get("timings", {}),
         }
+        if "scripts_used" in raw:
+            out_dict["scripts_used"] = raw["scripts_used"]
+        return out_dict
 
     if engine == "vitstr":
         from app.ocr.vitstr_engine import extract_from_bytes as vitstr_extract
@@ -175,6 +191,8 @@ def extract_label_text(
     image_path: str | Path,
     original_filename: str = "",
     ocr_profile: str | None = None,
+    reference_text: str | None = None,
+    script_hints: set[str] | None = None,
 ) -> dict:
     """
     Ekstrak teks 1 gambar label via engine aktif.
@@ -183,6 +201,8 @@ def extract_label_text(
         image_path: Path ke file gambar.
         original_filename: Nama asli client (info saja, untuk log).
         ocr_profile: Opsional nama profil untuk override runtime.
+        reference_text: Opsional teks acuan untuk Reference-Guided Script Routing saat /check.
+        script_hints: Opsional himpunan aksara target (mis. {"latin", "el"}).
 
     Returns:
         dict standar (lihat modul docstring).
@@ -200,16 +220,27 @@ def extract_label_text(
         pass
 
     if engine == "paddle":
-        from app.ocr.paddle_engine import active_model_label, extract_text_paddle
+        from app.ocr.paddle_engine import (
+            active_model_label,
+            extract_multiscript_paddle,
+            extract_text_paddle,
+        )
         from app.ocr.parser import build_paddle_result
 
-        out = extract_text_paddle(image_path, rec_model=rec_model, cascade=cascade_on)
+        if rec_model == "multiscript":
+            out = extract_multiscript_paddle(
+                image_path,
+                reference_text=reference_text,
+                script_hints=script_hints,
+            )
+        else:
+            out = extract_text_paddle(image_path, rec_model=rec_model, cascade=cascade_on)
         built = build_paddle_result(out["lines_raw"], OCR_DET_THRESHOLD, OCR_REC_THRESHOLD)
         try:
             lbl = active_model_label(rec_model_override=rec_model)
         except Exception:
             lbl = {"det_model": None, "rec_model": None}
-        return {
+        res = {
             "engine": "rapidocr",
             "ocr_profile": profile_name,
             "raw_text": built["raw_text"],
@@ -225,6 +256,9 @@ def extract_label_text(
             "image_scale": out.get("image_scale", 1.0),
             "timings": out.get("timings", {}),
         }
+        if "scripts_used" in out:
+            res["scripts_used"] = out["scripts_used"]
+        return res
 
     if engine == "vitstr":
         from app.ocr.vitstr_engine import extract_from_path as vitstr_extract_path

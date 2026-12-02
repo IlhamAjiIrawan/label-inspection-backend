@@ -17,6 +17,8 @@ google-genai>=1.0.0
 # Tesseract (pytesseract) dipertahankan sebagai fallback via OCR_ENGINE=tesseract.
 rapidocr
 onnxruntime
+# Wajib untuk RapidOCR Arabic (RTL bidi reordering di arabic_PP-OCRv5_rec_mobile)
+python-bidi>=0.6.0
 # Compare teks engine (2026-10-09 / PLAN_MIGRASI_DIFFLIB_KE_RAPIDFUZZ):
 # C++ cepat, algoritma sekeluarga difflib, offline penuh. Fallback otomatis
 # ke difflib bila import gagal (lihat _use_rapidfuzz di app/compare_text/similarity.py).

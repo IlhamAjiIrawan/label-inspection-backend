@@ -20,6 +20,7 @@ from app.config import (
     UPLOAD_DIR,
     OCR_ENGINE,
     RAPIDOCR_REC_MODEL,
+    RAPIDOCR_MULTISCRIPT_ENABLED,
     OCR_CASCADE_ENABLED,
     SIMILARITY_ENGINE,
     GEMINI_API_KEY,
@@ -34,6 +35,15 @@ _lock = threading.RLock()
 
 # Profil OCR yang dikenali
 VALID_OCR_PROFILES = {
+    "rapidocr_multiscript": {
+        "name": "RapidOCR Multi-Aksara Cepat (PP-OCRv5)",
+        "description": "1x Deteksi + Smart Script Router PP-OCRv5 ONNX (Latin diakritik, Yunani EL, Sirilik RU/BG/UK/KK, Arab AR).",
+        "engine": "paddle",
+        "rec_model": "multiscript",
+        "cascade": False,
+        "speed": "Cepat (~2-4 detik / label)",
+        "recommended": True,
+    },
     "rapidocr_cascade": {
         "name": "RapidOCR Hybrid Cascade",
         "description": "Model small super cepat dengan auto-eskalasi ke medium jika confidence < 0.88 atau baris kritis.",
@@ -41,7 +51,7 @@ VALID_OCR_PROFILES = {
         "rec_model": "small",
         "cascade": True,
         "speed": "Cepat (~4-6 detik / 4 slot)",
-        "recommended": True,
+        "recommended": False,
     },
     "rapidocr_small": {
         "name": "RapidOCR Fast (Small)",
@@ -117,6 +127,8 @@ def _determine_default_ocr_profile() -> str:
     """Tentukan profil default awal berdasarkan konfigurasi .env."""
     eng = (OCR_ENGINE or "paddle").strip().lower()
     if eng == "paddle":
+        if bool(RAPIDOCR_MULTISCRIPT_ENABLED):
+            return "rapidocr_multiscript"
         if bool(OCR_CASCADE_ENABLED):
             return "rapidocr_cascade"
         rec = (RAPIDOCR_REC_MODEL or "small").strip().lower()

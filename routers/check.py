@@ -857,7 +857,7 @@ def _process_single_slot(batch_code: str, slot: int, image_path: Path, reference
     except ImportError as e:
         raise RuntimeError(f"OCR modules not available: {e}") from e
 
-    ocr_out = extract_label_text(str(image_path), orig_name)
+    ocr_out = extract_label_text(str(image_path), orig_name, reference_text=reference_text)
     engine = ocr_out.get("engine", "tesseract")
     text_present = ocr_out.get("text_present")
     if engine == "rapidocr":
@@ -1217,6 +1217,7 @@ def _send_slot_callback_task(batch_code: str, slot_payload: dict, progress_str: 
     sig = _sign(body_json, ts, _hmac_secret)
     headers = {
         "Content-Type": "application/json",
+        "Accept": "application/json",
         "X-API-Key": _api_key,
         "X-Signature": sig,
         "X-Timestamp": ts,
