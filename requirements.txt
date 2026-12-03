@@ -19,6 +19,9 @@ rapidocr
 onnxruntime
 # Wajib untuk RapidOCR Arabic (RTL bidi reordering di arabic_PP-OCRv5_rec_mobile)
 python-bidi>=0.6.0
+# Opsional GPU (Windows RTX 2050 / Driver CUDA 12.4): uninstall onnxruntime lalu install salah satu:
+#   pip install "onnxruntime-gpu[cuda,cudnn]==1.24.4" "nvidia-cuda-runtime-cu12>=12.4,<12.5"
+#   atau alternatif ringan tanpa CUDA/cuDNN: pip install onnxruntime-directml
 # Compare teks engine (2026-10-09 / PLAN_MIGRASI_DIFFLIB_KE_RAPIDFUZZ):
 # C++ cepat, algoritma sekeluarga difflib, offline penuh. Fallback otomatis
 # ke difflib bila import gagal (lihat _use_rapidfuzz di app/compare_text/similarity.py).

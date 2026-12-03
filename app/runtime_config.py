@@ -214,6 +214,7 @@ class RuntimeConfigManager:
     def set_config(self, ocr_profile: Optional[str] = None, compare_profile: Optional[str] = None, updated_by: str = "operator") -> Dict[str, Any]:
         """Ubah konfigurasi saat runtime."""
         with _lock:
+            prev_ocr = self._current_config.get("ocr_profile")
             if ocr_profile:
                 if ocr_profile not in VALID_OCR_PROFILES:
                     raise ValueError(f"Profil OCR tidak valid: {ocr_profile}. Pilihan: {list(VALID_OCR_PROFILES.keys())}")
@@ -227,6 +228,30 @@ class RuntimeConfigManager:
             self._current_config["updated_at"] = datetime.now(JAKARTA_TZ).isoformat()
             self._current_config["updated_by"] = updated_by
             self._save_to_disk()
+
+            # G4: bebaskan VRAM model sebelumnya saat berpindah engine agar tidak berebut di GPU 4 GB.
+            new_ocr = self._current_config.get("ocr_profile")
+            if ocr_profile and prev_ocr != new_ocr:
+                if prev_ocr == "surya":
+                    try:
+                        from app.ocr.surya_engine import unload_surya_models
+                        unload_surya_models()
+                    except Exception:
+                        pass
+                elif prev_ocr == "vitstr":
+                    try:
+                        from app.ocr.vitstr_engine import unload_vitstr_model
+                        unload_vitstr_model()
+                    except Exception:
+                        pass
+                elif prev_ocr in VALID_OCR_PROFILES and VALID_OCR_PROFILES[prev_ocr]["engine"] == "paddle":
+                    if new_ocr in ("surya", "vitstr"):
+                        try:
+                            from app.ocr.paddle_engine import reset_engine_caches
+                            reset_engine_caches()
+                        except Exception:
+                            pass
+
             logger.info(f"[RUNTIME CONFIG] Updated by {updated_by}: {self._current_config}")
             return self.get_config()
 
@@ -324,8 +349,15 @@ class RuntimeConfigManager:
                 "unavailable_reason": reason,
             })
 
+        try:
+            from app.ocr.device import get_ocr_device_status
+            ocr_device_status = get_ocr_device_status()
+        except Exception:
+            ocr_device_status = {"requested_device": "auto", "active_backend": "cpu"}
+
         return {
             "active_config": self.get_config(),
+            "ocr_device": ocr_device_status,
             "ocr_profiles": ocr_items,
             "compare_profiles": compare_items,
         }

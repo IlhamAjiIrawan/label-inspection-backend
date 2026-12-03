@@ -2256,6 +2256,7 @@ async def health():
         "ocr_native_available": __import__("app.ocr.paddle_native_engine", fromlist=["is_native_available"]).is_native_available(),
         "ocr_native_note": "paddle_native NONAKTIF: paddlepaddle tanpa wheel Python 3.14 (§6.0 RED). Akurasi via RAPIDOCR_REC_MODEL=medium.",
         "ocr_rapidocr_tuning": __import__("app.ocr.paddle_engine", fromlist=["active_model_label"]).active_model_label(),
+        "ocr_device": __import__("app.ocr.device", fromlist=["get_ocr_device_status"]).get_ocr_device_status(),
         "ocr_optimization": {
             "warmup": __import__("app.config", fromlist=["OCR_WARMUP"]).OCR_WARMUP,
             "max_side_px": __import__("app.config", fromlist=["OCR_MAX_SIDE_PX"]).OCR_MAX_SIDE_PX,

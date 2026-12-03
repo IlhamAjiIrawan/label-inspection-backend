@@ -187,6 +187,19 @@ OCR_TESSERACT_MAX_SIDE = int(os.getenv("OCR_TESSERACT_MAX_SIDE", "2500"))
 OCR_TIMINGS_ENABLED = os.getenv("OCR_TIMINGS_ENABLED", "true").lower() == "true"
 
 # ---------------------------------------------------------------------------
+# Akselerasi GPU OCR (G2) — opt-in / auto-detect + fallback CPU aman
+# Kill-switch instan: set OCR_DEVICE=cpu + restart.
+# ---------------------------------------------------------------------------
+OCR_DEVICE = (os.getenv("OCR_DEVICE", "auto") or "auto").strip().lower()  # auto | cuda | dml | cpu
+OCR_GPU_DEVICE_ID = max(0, int(os.getenv("OCR_GPU_DEVICE_ID", "0") or 0))
+OCR_GPU_MEM_LIMIT_MB = max(0, int(os.getenv("OCR_GPU_MEM_LIMIT_MB", "2048") or 0))
+OCR_GPU_WORKERS = max(1, int(os.getenv("OCR_GPU_WORKERS", "1") or 1))
+OCR_RAPIDOCR_GPU_MODE = (os.getenv("OCR_RAPIDOCR_GPU_MODE", "hybrid") or "hybrid").strip().lower()  # hybrid | full
+SURYA_TORCH_DTYPE = (os.getenv("SURYA_TORCH_DTYPE", "float16") or "float16").strip().lower()
+SURYA_DET_BATCH_SIZE = max(1, int(os.getenv("SURYA_DET_BATCH_SIZE", "2") or 2))
+SURYA_REC_BATCH_SIZE = max(1, int(os.getenv("SURYA_REC_BATCH_SIZE", "16") or 16))
+
+# ---------------------------------------------------------------------------
 # Compare Similarity Teks OCR (2026-09-12 / COMPARE_TEXT_SIMILARITY_PLAN)
 # reference vs slot dihitung di FastAPI (stdlib difflib, <5ms), verdict ikut
 # callback slot yang sudah ada (tanpa HTTP tambahan).

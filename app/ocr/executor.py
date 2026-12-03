@@ -15,9 +15,14 @@ from app import config
 
 def _workers() -> int:
     try:
-        return max(1, int(getattr(config, "OCR_WORKERS", 2) or 2))
+        from app.ocr.device import effective_ocr_workers
+
+        return max(1, int(effective_ocr_workers()))
     except Exception:
-        return 2
+        try:
+            return max(1, int(getattr(config, "OCR_WORKERS", 2) or 2))
+        except Exception:
+            return 2
 
 
 def _queue_max() -> int:
