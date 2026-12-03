@@ -83,6 +83,24 @@ def has_script_chars(text: str, script: str) -> bool:
     return False
 
 
+def has_dominant_script(text: str, script: str) -> bool:
+    """
+    K2: Pastikan aksara target dominan (cegah false-switch 1 huruf seperti 'πT:' atau 'ΕIHUUH...').
+    - Untuk teks >= 3 huruf alfabet: minimal 2 huruf skrip target dan >= 50% total huruf alfabet.
+    - Untuk teks <= 2 huruf alfabet: 100% harus dari skrip target (tidak boleh campur).
+    """
+    if not text:
+        return False
+    c = count_script_chars(text)
+    target_n = c.get(script, 0)
+    total_alpha = c["latin"] + c["cyrillic"] + c["el"] + c["arabic"]
+    if target_n == 0 or total_alpha == 0:
+        return False
+    if total_alpha <= 2:
+        return target_n == total_alpha
+    return target_n >= 2 and (target_n / total_alpha) >= 0.50
+
+
 def detect_scripts_in_text(text: Optional[str]) -> set[str]:
     """
     Deteksi himpunan aksara yang ada di teks acuan (`reference_text`).
@@ -106,12 +124,50 @@ def detect_scripts_in_text(text: Optional[str]) -> set[str]:
 
 # Tag kode bahasa ISO 2 huruf di awal paragraf care label
 _HEADER_COLON_RE = re.compile(
-    r"^\s*([A-Z]{2}(?:\s*\((?:US|EU)\))?|EL|TR|RU|BG|KK|SR|HR|SL|AR|UK|PL|LV|LT|ET|CS|SK|HU|RO|DE|FR|ES|PT|IT|NL|DA|SV|FI|Fl|F|FL|NO|EN|EG|MX|CO|BR)\s*[:.]",
+    r"^\s*([^\s:.()]{1,4}(?:\s*\((?:US|EU)\))?)\s*[:.]",
     re.IGNORECASE,
 )
-_CUT_LINE_RE = re.compile(r"^[\s\-xX×*>_=.|/\\]+$")
+_CUT_LINE_RE = re.compile(r"^[\s\-xX×*>_=.|/\\\u2013\u2014\u2212]+$")
 _PAGE_LINE_RE = re.compile(r"^\s*page\s*\d+\s*/\s*\d+\s*$", re.IGNORECASE)
 _PURE_NUM_META_RE = re.compile(r"^\s*(?:RN#|CA#|\d+(?:[.,/]\d+)?%?)\b", re.IGNORECASE)
+
+# Normalisasi lookalike ASCII / Sirilik / Yunani untuk kode header 2 huruf
+_LOOKALIKE_TAG_ALIASES = {
+    "ΕΛ": "EL", "ЕЛ": "EL",
+    "FL": "FI", "F": "FI",
+    "КК": "KK", "ΚΚ": "KK", "КK": "KK", "KК": "KK",
+    "ВG": "BG", "БГ": "BG", "ВГ": "BG",
+    "РУ": "RU", "РU": "RU",
+    "АР": "AR", "АR": "AR",
+    "УК": "UK", "УK": "UK",
+    "СR": "SR", "ХР": "HR",
+    "ΠT": "IT",
+}
+
+def _normalize_header_code(raw_code: str) -> str:
+    code = (raw_code or "").split("(")[0].strip().upper().rstrip(":.")
+    return _LOOKALIKE_TAG_ALIASES.get(code, code)
+
+
+def _box_aspect_ratio(box: Any) -> float | None:
+    if box is None:
+        return None
+    try:
+        pts = np.asarray(box, dtype=np.float32)
+        bw = float(pts[:, 0].max() - pts[:, 0].min())
+        bh = max(1.0, float(pts[:, 1].max() - pts[:, 1].min()))
+        return bw / bh
+    except Exception:
+        return None
+
+
+def _is_wide_sparse_box(text: str, box: Any, counts: dict[str, int] | None = None) -> bool:
+    """True bila kotak teks lebar namun huruf Latin sangat minim (indikasi kata non-Latin hilang)."""
+    aspect = _box_aspect_ratio(box)
+    if aspect is None or aspect <= 4.2:
+        return False
+    c = counts if counts is not None else count_script_chars(text)
+    return len(text) <= max(8, int(aspect * 1.15)) and c["latin"] < 4
 
 # Kode bahasa yang pasti non-Latin bila berpasangan dengan isi non-Latin
 _NON_LATIN_TAG_MAP = {
@@ -169,25 +225,22 @@ def infer_header_tag(text: str) -> tuple[Optional[str], str]:
 
     m = _HEADER_COLON_RE.match(t)
     if m:
-        raw_code = m.group(1).strip()
-        # Normalisasi OCR 'Fl:' / 'F:' menjadi 'FI'
-        upper_code = raw_code.split("(")[0].strip().upper()
-        if upper_code in ("FL", "F"):
-            upper_code = "FI"
-        if upper_code == "ΕΛ":
-            upper_code = "EL"
+        upper_code = _normalize_header_code(m.group(1))
         rem = t[m.end():].strip()
         if upper_code in _NON_LATIN_TAG_MAP or upper_code in _DEFINITE_LATIN_TAGS:
             return upper_code, rem
 
-    # Toleransi OCR ketika titik dua ':' hilang setelah tag non-Latin (mis. "RU ..." / "EL ...")
+    # Toleransi OCR ketika titik dua ':' hilang setelah tag non-Latin (mis. "RU ..." / "EL ..." / "КК ...")
+    # Hindari salah tangkap kata Latin campuran seperti "El HUUHTELUAINETTA" (FI) atau "El cuerpo" (ES).
     parts = t.split(None, 1)
-    head = parts[0].upper().rstrip(":.")
-    if head in _NON_LATIN_TAG_MAP:
-        rem = parts[1].strip() if len(parts) > 1 else ""
-        # Hindari salah tangkap kata biasa seperti "AR" tanpa isi atau angka murni
-        if head != "AR" or not rem or (len(rem) <= 4 and "al" in rem.lower()) or "%" in rem:
-            return head, rem
+    raw_head = parts[0].strip().rstrip(":.")
+    if raw_head.isupper() or len(parts) == 1:
+        head = _normalize_header_code(raw_head)
+        if head in _NON_LATIN_TAG_MAP:
+            rem = parts[1].strip() if len(parts) > 1 else ""
+            # Hindari salah tangkap kata biasa seperti "AR" tanpa isi atau angka murni
+            if head != "AR" or not rem or (len(rem) <= 4 and "al" in rem.lower()) or "%" in rem:
+                return head, rem
 
     return None, t
 
@@ -224,17 +277,10 @@ def is_clean_latin_line(text: str, score: float, box: Any = None, min_score: flo
     if not has_real_word and c["latin"] < 4:
         return False
 
-    # Cek kepadatan karakter terhadap lebar box (menangkap baris Arab campur "87% 100%" yang kata Arabnya hilang)
-    if box is not None:
-        try:
-            pts = np.asarray(box, dtype=np.float32)
-            bw = float(pts[:, 0].max() - pts[:, 0].min())
-            bh = max(1.0, float(pts[:, 1].max() - pts[:, 1].min()))
-            aspect = bw / bh
-            if aspect > 5.0 and len(t) < max(6, int(aspect * 1.1)):
-                return False
-        except Exception:
-            pass
+    # Cek kepadatan karakter terhadap lebar box (menangkap baris Arab/Sirilik campur "87% 100%" yang katanya hilang)
+    aspect = _box_aspect_ratio(box)
+    if aspect is not None and aspect > 5.0 and len(t) < max(6, int(aspect * 1.1)):
+        return False
 
     return True
 
@@ -262,6 +308,18 @@ def looks_non_latin_suspect(
                 return False
         return False
 
+    if _CUT_LINE_RE.match(t) or _PAGE_LINE_RE.match(t):
+        return False
+    low = t.lower()
+    if "rn#" in low or "ca#" in low:
+        return False
+
+    c = count_script_chars(t)
+    # Baris komposisi/persentase di kotak lebar ("87%  13%", "100%  :", "10%") sering kehilangan
+    # kata Sirilik/Arab di Pass-1 Latin; periksa lebar box SEBELUM filter noise huruf==0.
+    if _is_wide_sparse_box(t, box, c):
+        return True
+
     if is_noise_or_cut_line(t):
         return False
 
@@ -270,13 +328,12 @@ def looks_non_latin_suspect(
     if tag in _DEFINITE_LATIN_TAGS and (not rem or is_clean_latin_line(rem, score, None, min_score=0.82)):
         return False
 
-    c = count_script_chars(t)
     if c["corrupt"] > 0:
         return True
 
     if score < score_min:
-        # Baris pendek 2-3 huruf seperti "IT:" atau "FR:" yang skornya ~0.78 jangan langsung diganti Greek/Cyrillic
-        if len(t) <= 4 and t.rstrip(":.") .upper() in _DEFINITE_LATIN_TAGS:
+        # Baris pendek 2-3 huruf seperti "IT:", "Fl:", atau "FR:" yang skornya ~0.78 jangan masuk fallback
+        if len(t) <= 4 and _normalize_header_code(t) in _DEFINITE_LATIN_TAGS:
             return False
         return True
 
@@ -286,19 +343,6 @@ def looks_non_latin_suspect(
         single_alpha = sum(1 for w in words if len(w) == 1 and w.isalpha())
         if single_alpha / len(words) >= 0.5:
             return True
-
-    # Baris komposisi Arab yang hanya terbaca angkanya saja ("87% (100%)", "100%")
-    # sehingga box lebar tetapi hurufnya sangat sedikit.
-    if box is not None:
-        try:
-            pts = np.asarray(box, dtype=np.float32)
-            bw = float(pts[:, 0].max() - pts[:, 0].min())
-            bh = max(1.0, float(pts[:, 1].max() - pts[:, 1].min()))
-            aspect = bw / bh
-            if aspect > 4.2 and len(t) <= max(8, int(aspect * 1.15)) and c["latin"] < 4:
-                return True
-        except Exception:
-            pass
 
     return False
 
@@ -413,16 +457,8 @@ def plan_multiscript_routes(
                     # bukan wide box seperti "AR: خامة أمامية" yang kata Arabnya tidak terbaca Latin),
                     # pertahankan tag ASCII murni agar kode tidak bergeser.
                     if not rem and r["score"] >= 0.85:
-                        narrow_tag_only = False
-                        bx = r.get("box")
-                        if bx is not None:
-                            try:
-                                pts = np.asarray(bx, dtype=np.float32)
-                                bw = float(pts[:, 0].max() - pts[:, 0].min())
-                                bh = max(1.0, float(pts[:, 1].max() - pts[:, 1].min()))
-                                narrow_tag_only = (bw / bh) <= 2.8
-                            except Exception:
-                                narrow_tag_only = False
+                        aspect = _box_aspect_ratio(r.get("box"))
+                        narrow_tag_only = aspect is not None and aspect <= 2.8
                         if narrow_tag_only:
                             continue
                 else:
@@ -455,12 +491,131 @@ def plan_multiscript_routes(
     return section_buckets, fallback_rows
 
 
+def plan_post_fallback_propagation(
+    rows: list[dict[str, Any]],
+    fallback_resolved_idxs: set[int],
+    available_fallbacks: Sequence[str],
+    script_hints: Optional[set[str]] = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """
+    Propagasikan kunci section bila selective fallback baru saja menemukan header
+    non-Latin (mis. "КК: ..." yang di Pass-1 Latin terbaca "K: H N:").
+    Baris di bawahnya yang masih berlabel Latin (bukan header baru/cut-line) akan
+    direrouting sekali dalam 1 batch ke skrip yang baru terungkap.
+    """
+    allowed = {s for s in available_fallbacks if script_hints is None or s in script_hints}
+    extra_buckets: dict[str, list[dict[str, Any]]] = {s: [] for s in allowed}
+    if not allowed or not fallback_resolved_idxs:
+        return extra_buckets
+
+    revealed_section: Optional[str] = None
+    for r in rows:
+        tag, rem = infer_header_tag(r["text"])
+        if tag == "__RESET__":
+            revealed_section = None
+            continue
+        if tag is not None:
+            target = _NON_LATIN_TAG_MAP.get(tag)
+            if r["idx"] in fallback_resolved_idxs and target in allowed and r.get("script") == target:
+                revealed_section = target
+                continue
+            revealed_section = None
+            continue
+
+        if (
+            revealed_section in extra_buckets
+            and r["idx"] not in fallback_resolved_idxs
+            and r.get("script") == "latin"
+        ):
+            t_cur = (r["text"] or "").strip()
+            if not (t_cur and _CUT_LINE_RE.match(t_cur) and r["score"] >= 0.85):
+                extra_buckets[revealed_section].append(r)
+
+    return extra_buckets
+
+
 def has_arabic_digits_only(text: str, section_script: Optional[str]) -> bool:
     """Pada blok AR:, baris seperti '87%' atau '100%' tetap ikut direrouting ke arabic_PP-OCRv5."""
     if section_script != "arabic":
         return False
     t = (text or "").strip()
     return any(ch.isdigit() for ch in t) and "%" in t
+
+
+def _box_y_bounds(box: Any) -> tuple[float, float] | None:
+    if not box:
+        return None
+    try:
+        pts = np.asarray(box, dtype=np.float32)
+        return float(pts[:, 1].min()), float(pts[:, 1].max())
+    except Exception:
+        return None
+
+
+def reorder_left_margin_headers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    K1: Pada label miring/kolom terpisah, tag bahasa margin kiri ("HR:", "TR:", "EL:", "DE:")
+    kadang berposisi y_min sedikit lebih rendah dari baris pertama teks kanannya sehingga
+    sorting y_min/10 meletakkannya setelah baris ke-1. Pindahkan tag berdiri sendiri ke
+    sebelum baris pasangannya bila overlap vertikal dengan baris sebelumnya lebih besar
+    dibanding baris berikutnya.
+    """
+    if len(rows) < 2:
+        return rows
+
+    ordered = list(rows)
+    i = 1
+    while i < len(ordered):
+        cur = ordered[i]
+        prev = ordered[i - 1]
+        tag, rem = infer_header_tag(cur.get("text", ""))
+        aspect = _box_aspect_ratio(cur.get("box"))
+
+        if (
+            tag is None
+            or tag == "__RESET__"
+            or rem
+            or (aspect is not None and aspect > 3.0)
+            or float(cur.get("x_min", 0.0)) >= float(prev.get("x_min", 0.0)) - 12.0
+        ):
+            i += 1
+            continue
+
+        cb = _box_y_bounds(cur.get("box"))
+        pb = _box_y_bounds(prev.get("box"))
+        if cb is None or pb is None:
+            i += 1
+            continue
+
+        cy0, cy1 = cb
+        py0, py1 = pb
+        dy = cy0 - py0
+        if not (0.0 <= dy <= 20.0):
+            i += 1
+            continue
+
+        ch = max(1.0, cy1 - cy0)
+        ph = max(1.0, py1 - py0)
+        ov_prev = max(0.0, min(cy1, py1) - max(cy0, py0)) / min(ch, ph)
+        yc_cur = 0.5 * (cy0 + cy1)
+        yc_prev = 0.5 * (py0 + py1)
+        dist_prev = abs(yc_cur - yc_prev)
+
+        ov_next = 0.0
+        dist_next = float("inf")
+        if i + 1 < len(ordered):
+            nb = _box_y_bounds(ordered[i + 1].get("box"))
+            if nb is not None:
+                ny0, ny1 = nb
+                nh = max(1.0, ny1 - ny0)
+                ov_next = max(0.0, min(cy1, ny1) - max(cy0, ny0)) / min(ch, nh)
+                dist_next = abs(yc_cur - 0.5 * (ny0 + ny1))
+
+        if ov_prev > ov_next and dist_prev <= dist_next + 2.0:
+            ordered[i - 1], ordered[i] = cur, prev
+        i += 1
+
+    return ordered
 
 
 def select_best_fallback_candidate(
@@ -473,23 +628,31 @@ def select_best_fallback_candidate(
     Pilih hasil terbaik pada baris selective fallback.
 
     Aturan:
-      - Kandidat non-Latin hanya valid jika mengandung karakter aksara targetnya
-        (mencegah el mengubah "IT:" menjadi "Π:" tanpa alasan kuat).
+      - Kandidat non-Latin hanya valid jika aksara target dominan (K2: `has_dominant_script`).
       - Jika Pass-1 Latin sangat rendah (< 0.78) atau mengandung simbol korup,
         kandidat non-Latin valid cukup mencapai >= 0.72 untuk menang.
       - Jika Pass-1 Latin cukup baik (>= 0.78), non-Latin harus unggul minimal `switch_margin`.
     """
     best_txt, best_sc, best_sk = latin_text, latin_score, "latin"
-    latin_corrupt = count_script_chars(latin_text)["corrupt"] > 0
+    latin_counts = count_script_chars(latin_text)
+    latin_corrupt = latin_counts["corrupt"] > 0
+    latin_zero_alpha = (
+        latin_counts["latin"] + latin_counts["cyrillic"] + latin_counts["el"] + latin_counts["arabic"]
+    ) == 0
 
     for cand_txt, cand_sc, cand_sk in candidates:
         nt = (cand_txt or "").strip()
-        if not nt or not has_script_chars(nt, cand_sk):
+        if not nt or not has_dominant_script(nt, cand_sk):
             continue
 
         if latin_score < 0.78 or latin_corrupt:
             # Tetap hindari menang jika cuma tebakan 1 huruf acak
             if cand_sc >= max(0.70, best_sc - 0.05) and len(nt) >= len(latin_text.strip()):
+                best_txt, best_sc, best_sk = nt, cand_sc, cand_sk
+        elif latin_zero_alpha and len(nt) >= len(latin_text.strip()) + 3:
+            # Baris komposisi hanya terbaca angka di Pass-1 ("87%  13%", "100%  :")
+            # padahal kandidat aksara target memulihkan kata lengkap dengan confidence bagus.
+            if cand_sc >= max(0.75, best_sc - 0.05):
                 best_txt, best_sc, best_sk = nt, cand_sc, cand_sk
         else:
             if cand_sc >= best_sc + switch_margin:

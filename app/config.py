@@ -125,7 +125,7 @@ RAPIDOCR_DET_VERSION = os.getenv("RAPIDOCR_DET_VERSION", "PP-OCRv6").strip() or 
 RAPIDOCR_DET_MODEL = os.getenv("RAPIDOCR_DET_MODEL", "small").strip().lower() or "small"  # tiny | small | medium
 RAPIDOCR_BOX_THRESH = float(os.getenv("RAPIDOCR_BOX_THRESH", "0.5"))
 RAPIDOCR_TEXT_SCORE = float(os.getenv("RAPIDOCR_TEXT_SCORE", "0.5"))
-RAPIDOCR_UNCLIP_RATIO = float(os.getenv("RAPIDOCR_UNCLIP_RATIO", "1.6"))
+RAPIDOCR_UNCLIP_RATIO = float(os.getenv("RAPIDOCR_UNCLIP_RATIO", "1.7"))
 
 # --- RapidOCR Multi-Aksara (M2-M3: 1x Det + Smart Script Router PP-OCRv5 ONNX) ---
 RAPIDOCR_MULTISCRIPT_ENABLED = os.getenv("RAPIDOCR_MULTISCRIPT_ENABLED", "true").lower() == "true"
@@ -136,6 +136,7 @@ RAPIDOCR_MULTISCRIPT_FALLBACKS_LIST = [
 ] or ["cyrillic", "el", "arabic"]
 RAPIDOCR_SCRIPT_SCORE_MIN = float(os.getenv("RAPIDOCR_SCRIPT_SCORE_MIN", "0.82"))
 RAPIDOCR_CASCADE_SKIP_PERCENT_NUMS = os.getenv("RAPIDOCR_CASCADE_SKIP_PERCENT_NUMS", "true").lower() == "true"
+RAPIDOCR_ARABIC_UPSCALE = max(1.0, float(os.getenv("RAPIDOCR_ARABIC_UPSCALE", "1.5") or 1.5))
 
 # ---------------------------------------------------------------------------
 # Surya OCR Multi-Aksara (Latin, Yunani, Sirilik, Arab)
@@ -162,8 +163,8 @@ _CPU_COUNT = _cpu_count_physical_default()
 
 OCR_WARMUP = os.getenv("OCR_WARMUP", "true").lower() == "true"
 # 0 = nonaktif (perilaku lama: gambar original penuh)
-OCR_MAX_SIDE_PX = int(os.getenv("OCR_MAX_SIDE_PX", "1600"))
-OCR_DET_LIMIT_SIDE = int(os.getenv("OCR_DET_LIMIT_SIDE", "960"))
+OCR_MAX_SIDE_PX = int(os.getenv("OCR_MAX_SIDE_PX", "1920"))
+OCR_DET_LIMIT_SIDE = int(os.getenv("OCR_DET_LIMIT_SIDE", "1280"))
 OCR_LONGPOLL_MAX_SECONDS = float(os.getenv("OCR_LONGPOLL_MAX_SECONDS", "10"))
 CALLBACK_WORKERS = int(os.getenv("CALLBACK_WORKERS", "2"))
 OCR_WORKERS = max(1, int(os.getenv("OCR_WORKERS", "2")))

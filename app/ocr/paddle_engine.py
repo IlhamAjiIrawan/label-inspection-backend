@@ -890,6 +890,44 @@ def extract_text_paddle(
     return parsed
 
 
+_ARABIC_INDIC_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _merge_arabic_missing_percents(latin_text: str, arabic_text: str) -> str:
+    """Pertahankan token % dari Pass-1 Latin bila hilang di output Arab tanpa duplikasi."""
+    lat_pcts = list(dict.fromkeys(re.findall(r"\b\d{1,3}%", latin_text or "")))
+    if not lat_pcts:
+        return arabic_text
+    arab_ascii = (arabic_text or "").translate(_ARABIC_INDIC_TRANS)
+    missing = [p for p in lat_pcts if p.rstrip("%") not in arab_ascii]
+    if not missing:
+        return arabic_text
+    return " ".join(missing) + " " + arabic_text
+
+
+def _prepare_rec_crops(crops: list, skey: str, arabic_upscale: float) -> list:
+    """Upscale bicubic ringan khusus crop Arab berukuran kecil agar titik huruf jelas."""
+    if skey != "arabic" or arabic_upscale <= 1.01 or not crops:
+        return crops
+    try:
+        import cv2
+
+        scale = min(float(arabic_upscale), 2.0)
+        out = []
+        for crop in crops:
+            if crop is None or not hasattr(crop, "shape") or len(crop.shape) < 2:
+                out.append(crop)
+                continue
+            h, w = crop.shape[:2]
+            if 0 < h < 44 and w <= 1200:
+                out.append(cv2.resize(crop, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_CUBIC))
+            else:
+                out.append(crop)
+        return out
+    except Exception:
+        return crops
+
+
 def extract_multiscript_from_bytes(
     image_bytes: bytes,
     reference_text: str | None = None,
@@ -905,8 +943,11 @@ def extract_multiscript_from_bytes(
     """
     from app import config as _cfg
     from app.ocr.script_router import (
+        _CUT_LINE_RE,
         detect_scripts_in_text,
         plan_multiscript_routes,
+        plan_post_fallback_propagation,
+        reorder_left_margin_headers,
         select_best_fallback_candidate,
     )
     from rapidocr.ch_ppocr_rec import TextRecInput
@@ -920,6 +961,7 @@ def extract_multiscript_from_bytes(
     base_lang = getattr(_cfg, "RAPIDOCR_MULTISCRIPT_BASE", "latin") or "latin"
     fallback_langs = list(getattr(_cfg, "RAPIDOCR_MULTISCRIPT_FALLBACKS_LIST", ["cyrillic", "el", "arabic"]))
     score_min = float(getattr(_cfg, "RAPIDOCR_SCRIPT_SCORE_MIN", 0.82) or 0.82)
+    arabic_upscale = float(getattr(_cfg, "RAPIDOCR_ARABIC_UPSCALE", 1.5) or 1.5)
 
     hints = script_hints
     if hints is None and reference_text is not None:
@@ -994,6 +1036,7 @@ def extract_multiscript_from_bytes(
                 }
             )
         rows.sort(key=lambda r: (round(r["y_min"] / 10), r["x_min"]))
+        rows = reorder_left_margin_headers(rows)
 
         t_route0 = time.perf_counter()
         scripts_used = {base_lang}
@@ -1005,41 +1048,41 @@ def extract_multiscript_from_bytes(
                 score_min=score_min,
             )
 
-            # Jalankan 1 batched call per blok bahasa yang sudah pasti
-            for skey, sec_rows in section_buckets.items():
+            def _run_section_batch(sec_rows: list[dict], skey: str) -> None:
                 if not sec_rows:
-                    continue
+                    return
                 rec_mod = _get_tls_rec_only(skey)
                 if rec_mod is None:
-                    continue
+                    return
                 scripts_used.add(skey)
-                out = rec_mod(TextRecInput(img=[r["crop"] for r in sec_rows]))
+                rec_crops = _prepare_rec_crops([r["crop"] for r in sec_rows], skey, arabic_upscale)
+                out = rec_mod(TextRecInput(img=rec_crops))
                 for r, nt, ns in zip(sec_rows, out.txts, out.scores):
                     nt_s = str(nt or "").strip()
                     ns_f = float(ns or 0.0)
-                    if nt_s:
-                        # Khusus blok Arab: arabic_PP-OCRv5 kadang menghilangkan atau mengubah angka
-                        # persentase Barat ("87%", "13%", "100%"). Jika Pass-1 Latin membacanya dengan
-                        # jelas namun hilang di output Arab, pertahankan token % tersebut agar inspeksi angka akurat.
-                        if skey == "arabic":
-                            lat_pcts = re.findall(r"\b\d{1,3}%", r["text"] or "")
-                            missing_pcts = [p for p in lat_pcts if p.rstrip("%") not in nt_s]
-                            if missing_pcts:
-                                nt_s = " ".join(missing_pcts) + " " + nt_s
-                        r["text"] = nt_s
-                        r["score"] = ns_f
-                        r["script"] = skey
+                    if not nt_s:
+                        continue
+                    if skey == "arabic":
+                        nt_s = _merge_arabic_missing_percents(r["text"], nt_s)
+                    r["text"] = nt_s
+                    r["score"] = ns_f
+                    r["script"] = skey
+
+            # Jalankan 1 batched call per blok bahasa yang sudah pasti
+            for skey, sec_rows in section_buckets.items():
+                _run_section_batch(sec_rows, skey)
 
             # Jalankan selective fallback hanya untuk baris tak ber-header yang mencurigakan
             if fallback_rows:
                 cands_by_idx: dict[int, list[tuple[str, float, str]]] = {r["idx"]: [] for r in fallback_rows}
-                fb_crops = [r["crop"] for r in fallback_rows]
+                raw_fb_crops = [r["crop"] for r in fallback_rows]
                 fb_scripts = [s for s in fallback_langs if (hints is None or s in hints)]
                 for skey in fb_scripts:
                     rec_mod = _get_tls_rec_only(skey)
                     if rec_mod is None:
                         continue
                     scripts_used.add(skey)
+                    fb_crops = _prepare_rec_crops(raw_fb_crops, skey, arabic_upscale)
                     out = rec_mod(TextRecInput(img=fb_crops))
                     for r, nt, ns in zip(fallback_rows, out.txts, out.scores):
                         nt_s = str(nt or "").strip()
@@ -1047,22 +1090,38 @@ def extract_multiscript_from_bytes(
                         if nt_s:
                             cands_by_idx[r["idx"]].append((nt_s, ns_f, skey))
 
+                fb_idxs = {r["idx"] for r in fallback_rows}
                 for r in fallback_rows:
                     best_txt, best_sc, best_sk = select_best_fallback_candidate(
                         r["text"],
                         r["score"],
                         cands_by_idx[r["idx"]],
                     )
+                    if best_sk == "arabic":
+                        best_txt = _merge_arabic_missing_percents(r["text"], best_txt)
                     r["text"] = best_txt
                     r["score"] = best_sc
                     r["script"] = best_sk
 
+                # Jika tie-break berhasil mengungkap header non-Latin (mis. "КК: ..."),
+                # propagasikan 1 batch ke baris isi di bawahnya yang belum di-route.
+                extra_buckets = plan_post_fallback_propagation(
+                    rows,
+                    fallback_resolved_idxs=fb_idxs,
+                    available_fallbacks=fallback_langs,
+                    script_hints=hints,
+                )
+                for skey, sec_rows in extra_buckets.items():
+                    _run_section_batch(sec_rows, skey)
+
         t_route = time.perf_counter() - t_route0
 
-    # Filter panjang minimal & skor akhir mirip _parse_output()
+    # Filter panjang minimal, garis potong gunting (K3), & skor akhir
     final_rows = [
         r for r in rows
         if len(r["text"]) >= OCR_MIN_TEXT_LEN
+        and not _CUT_LINE_RE.match(r["text"])
+        and not (len(r["text"]) == 1 and not r["text"].isalnum() and r["score"] < 0.75)
         and (r["score"] >= RAPIDOCR_TEXT_SCORE or r["script"] != base_lang)
     ]
 

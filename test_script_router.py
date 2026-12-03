@@ -143,6 +143,109 @@ def test_reference_hints_filter_fallbacks():
     assert sec.get("arabic", []) == []
 
 
+def test_wide_sparse_percent_and_lookalike_headers():
+    from app.ocr.script_router import plan_post_fallback_propagation
+
+    # Normalisasi lookalike header Sirilik/Yunani
+    assert infer_header_tag("КК: АЛДЫНГЫ БӨЛИП")[0] == "KK"
+    assert infer_header_tag("ЕЛ: ΜΗ ΧΡΗΣΙΜΟΠΟΙΕΙΤΕ")[0] == "EL"
+    assert infer_header_tag("ВG: ПРЕДНИЦА")[0] == "BG"
+
+    # Kasus 518: Pass-1 header korup ("K: H N:") + baris persentase lebar ("87%  13% ")
+    rows_518_kk = [
+        _row(16, "K: H N:", 0.67, aspect=8.0),
+        _row(17, "87%  13% ", 0.88, aspect=11.3),
+        _row(18, "TOMbIKTbIPFBIUI. CbIPTKbI:", 0.82, aspect=10.4),
+        _row(19, "100%  :", 0.90, aspect=10.5),
+        _row(20, "1% O/ :", 0.70, aspect=10.2),
+        _row(21, "10% ", 0.78, aspect=7.2),
+        _row(22, "SR: PREDNJI DEO POSTAVE:", 0.99, aspect=9.7),
+    ]
+    sec, fb = plan_multiscript_routes(rows_518_kk, ["cyrillic", "el", "arabic"])
+    fb_ids = {r["idx"] for r in fb}
+    assert {16, 17, 19, 20, 21}.issubset(fb_ids), f"Baris lebar % harus masuk fallback_rows, got {fb_ids}"
+    assert 22 not in fb_ids
+
+    # Tie-break zero-alpha pada baris 17 ("87%  13% " 0.88 vs "87% ПОЛИАМИДУ 13% ЭЛАСТАН/" 0.90)
+    txt17, sc17, sk17 = select_best_fallback_candidate(
+        "87%  13% ",
+        0.88,
+        [("87% ПОЛИАМИДУ 13% ЭЛАСТАН/", 0.90, "cyrillic")],
+    )
+    assert sk17 == "cyrillic"
+    assert "ПОЛИАМИДУ" in txt17
+
+    # Angka pendek / meta RN# tidak boleh nyasar ke fallback
+    rows_num = [
+        _row(0, "RN# 88387 CA# 40312", 0.95, aspect=8.0),
+        _row(1, "30", 0.95, aspect=1.5),
+    ]
+    _, fb_num = plan_multiscript_routes(rows_num, ["cyrillic", "el", "arabic"])
+    assert fb_num == []
+
+    # Propagasi section pasca-fallback bila baris 16 terungkap sebagai "КК: ..."
+    rows_prop = [
+        {**_row(16, "КК: АЛДЫНГЫ БӨЛИП", 0.81, aspect=8.0), "script": "cyrillic"},
+        {**_row(17, "TOMbIKTbIPFBIUI", 0.90, aspect=8.0), "script": "latin"},
+        {**_row(18, "SR: PREDNJI DEO", 0.99, aspect=8.0), "script": "latin"},
+    ]
+    extra = plan_post_fallback_propagation(rows_prop, {16}, ["cyrillic", "el", "arabic"])
+    assert [r["idx"] for r in extra["cyrillic"]] == [17]
+
+
+def test_mitigation_k1_k4_consistency():
+    from app.ocr.paddle_engine import _merge_arabic_missing_percents
+    from app.ocr.script_router import (
+        _CUT_LINE_RE,
+        has_dominant_script,
+        looks_non_latin_suspect,
+        reorder_left_margin_headers,
+    )
+
+    def _box(x0: float, y0: float, w: float, h: float):
+        return [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]]
+
+    # K1: tag margin kiri bergeser ke bawah 8px dari baris ke-1 ("HR:" setelah "NE KORISTITI...") harus dipindah ke depan
+    r_line1 = {"idx": 35, "text": "NE KORISTITI OMEKSIVAC/", "score": 0.90, "y_min": 400.0, "x_min": 80.0, "box": _box(80, 400, 260, 32)}
+    r_tag = {"idx": 36, "text": "HR:", "score": 0.95, "y_min": 408.0, "x_min": 28.0, "box": _box(28, 408, 42, 32)}
+    r_line2 = {"idx": 37, "text": "KORISTITI BLAGI DETERGENT", "score": 0.95, "y_min": 438.0, "x_min": 80.0, "box": _box(80, 438, 260, 32)}
+    reordered = reorder_left_margin_headers([r_line1, r_tag, r_line2])
+    assert [r["text"] for r in reordered] == ["HR:", "NE KORISTITI OMEKSIVAC/", "KORISTITI BLAGI DETERGENT"]
+
+    # K1 guard: tag pada baris baru berikutnya (dy=21px, ov_next > ov_prev seperti kasus 504 LT:) TIDAK boleh geser ke paragraf atas
+    r_prev_end = {"idx": 17, "text": "DREBEM LIDZIGAS KRASAS", "score": 0.95, "y_min": 200.0, "x_min": 80.0, "box": _box(80, 200, 260, 30)}
+    r_lt_tag = {"idx": 18, "text": "LT:", "score": 0.95, "y_min": 229.0, "x_min": 26.0, "box": _box(26, 229, 40, 32)}
+    r_lt_line1 = {"idx": 19, "text": "NENAUDOTI AUDINIU MINKSTIKLIO", "score": 0.95, "y_min": 230.0, "x_min": 80.0, "box": _box(80, 230, 260, 32)}
+    kept = reorder_left_margin_headers([r_prev_end, r_lt_tag, r_lt_line1])
+    assert [r["text"] for r in kept] == ["DREBEM LIDZIGAS KRASAS", "LT:", "NENAUDOTI AUDINIU MINKSTIKLIO"]
+
+    # K2: tolak false-switch 1 huruf lookalike
+    assert has_dominant_script("πT:", "el") is False
+    assert has_dominant_script("ΕIHUUHTELUAINETTA KAYTA", "el") is False
+    assert has_dominant_script("ΕΛ: ΜΗ ΧΡΗΣΙΜΟΠΟΙΕΙΤΕ", "el") is True
+    best_txt, _, best_sk = select_best_fallback_candidate("IT:", 0.78, [("πT:", 0.85, "el")])
+    assert best_sk == "latin" and best_txt == "IT:"
+
+    # K3: "Fl:" skor 0.797 dikenali sebagai FI (Latin) sehingga tidak masuk fallback, dan "—X" terdeteksi cut-line
+    assert looks_non_latin_suspect("Fl:", 0.797, _box(20, 100, 42, 30), score_min=0.82) is False
+    assert _CUT_LINE_RE.match("—X") is not None
+    assert _CUT_LINE_RE.match("_ ____×") is not None
+
+    # K4: deduplikasi % + pengenalan angka Arab-Timur
+    assert _merge_arabic_missing_percents("100% 100%", "بوليستر المعاد تدويره") == "100% بوليستر المعاد تدويره"
+    assert _merge_arabic_missing_percents("100%", "١٠٠% بوليستر") == "١٠٠% بوليستر"
+
+    # K1/507 guard: "El HUUHTELUAINETTA/ KAYTA" di bawah "Fl:" tidak boleh memicu section Yunani ('el')
+    rows_fi_507 = [
+        _row(21, "Fl:", 0.976, aspect=1.5),
+        _row(22, "El HUUHTELUAINETTA/ KAYTA", 0.972, aspect=8.0),
+        _row(23, "VAIN HIENOPESUAINETTA PESE", 0.992, aspect=8.0),
+    ]
+    sec_fi, fb_fi = plan_multiscript_routes(rows_fi_507, ["cyrillic", "el", "arabic"])
+    assert sec_fi["el"] == []
+    assert fb_fi == []
+
+
 if __name__ == "__main__":
     test_detect_scripts_in_text()
     test_looks_critical_skips_plain_percent()
@@ -151,4 +254,6 @@ if __name__ == "__main__":
     test_el_paragraph_not_rejected_by_greek_lookalike()
     test_finnish_and_italian_not_hijacked_by_el()
     test_reference_hints_filter_fallbacks()
-    print("ALL 7 SCRIPT ROUTER & CRITICAL TESTS PASSED!")
+    test_wide_sparse_percent_and_lookalike_headers()
+    test_mitigation_k1_k4_consistency()
+    print("ALL 9 SCRIPT ROUTER & CRITICAL TESTS PASSED!")
