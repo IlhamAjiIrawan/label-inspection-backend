@@ -267,10 +267,13 @@ def _generate_ref_id() -> str:
     return f"ref-{ts}-{uuid.uuid4().hex[:8]}"
 
 
-def _ocr_reference_background(ref_id: str) -> None:
+def _ocr_reference_background(ref_id: str, raw_image_bytes: Optional[bytes] = None) -> None:
     """
     Background task: OCR 1 reference lalu update DB.
 
+    Jika `raw_image_bytes` diberikan (bytes asli sebelum kompresi JPEG Q82 1280px),
+    OCR langsung dijalankan pada bytes asli agar kualitas & resolusi selaras dengan
+    jalur Preview & Check Label (PNG lossless).
     Tidak callback ke Laravel, tidak tulis ocr_store/metadata.json.
     Selalu selesai (success atau failed), tidak raise.
     """
@@ -281,39 +284,52 @@ def _ocr_reference_background(ref_id: str) -> None:
         if row is None:
             print(f"[REFERENCES OCR] abort {ref_id}: not in DB")
             return
-        if _USE_MYSQL:
-            # Stateless: tulis blob DB ke tempfile sekali pakai untuk engine OCR
-            blob = get_blob(ref_id)
-            if blob is None or not blob.get("image"):
-                update_ref(ref_id, {"ocr_status": "failed", "is_empty": True, "error": "image blob not found"})
-                print(f"[REFERENCES OCR] failed {ref_id}: blob missing")
-                return
-            tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+        if raw_image_bytes:
+            from app.ocr.dispatch import extract_label_text_from_bytes
+
             try:
-                tmp.write(blob["image"])
-            finally:
-                tmp.close()
-            _tmp_img = tmp.name
-            image_path: object = _tmp_img
-        else:
-            stored = row.get("stored_filename", "")
-            image_path = REF_ROOT / stored
-            if not is_safe_path(REF_ROOT, image_path) or not image_path.exists():
-                update_ref(ref_id, {"ocr_status": "failed", "is_empty": True, "error": "image file not found"})
-                print(f"[REFERENCES OCR] failed {ref_id}: image missing")
+                ocr_out = extract_label_text_from_bytes(raw_image_bytes, ref_id)
+            except Exception as e_ocr:
+                logger.error(f"[REFERENCES OCR] engine failed {ref_id}: {e_ocr}", exc_info=True)
+                update_ref(
+                    ref_id,
+                    {"ocr_status": "failed", "is_empty": True, "error": str(e_ocr)[:500]},
+                )
                 return
+        else:
+            if _USE_MYSQL:
+                # Stateless: tulis blob DB ke tempfile sekali pakai untuk engine OCR
+                blob = get_blob(ref_id)
+                if blob is None or not blob.get("image"):
+                    update_ref(ref_id, {"ocr_status": "failed", "is_empty": True, "error": "image blob not found"})
+                    print(f"[REFERENCES OCR] failed {ref_id}: blob missing")
+                    return
+                tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+                try:
+                    tmp.write(blob["image"])
+                finally:
+                    tmp.close()
+                _tmp_img = tmp.name
+                image_path: object = _tmp_img
+            else:
+                stored = row.get("stored_filename", "")
+                image_path = REF_ROOT / stored
+                if not is_safe_path(REF_ROOT, image_path) or not image_path.exists():
+                    update_ref(ref_id, {"ocr_status": "failed", "is_empty": True, "error": "image file not found"})
+                    print(f"[REFERENCES OCR] failed {ref_id}: image missing")
+                    return
 
-        from app.ocr.dispatch import extract_label_text
+            from app.ocr.dispatch import extract_label_text
 
-        try:
-            ocr_out = extract_label_text(str(image_path), ref_id)
-        except Exception as e_ocr:
-            logger.error(f"[REFERENCES OCR] engine failed {ref_id}: {e_ocr}", exc_info=True)
-            update_ref(
-                ref_id,
-                {"ocr_status": "failed", "is_empty": True, "error": str(e_ocr)[:500]},
-            )
-            return
+            try:
+                ocr_out = extract_label_text(str(image_path), ref_id)
+            except Exception as e_ocr:
+                logger.error(f"[REFERENCES OCR] engine failed {ref_id}: {e_ocr}", exc_info=True)
+                update_ref(
+                    ref_id,
+                    {"ocr_status": "failed", "is_empty": True, "error": str(e_ocr)[:500]},
+                )
+                return
 
         engine = ocr_out.get("engine", "tesseract")
         cleaned_text = ocr_out.get("cleaned_text", "") or ""
@@ -683,7 +699,7 @@ async def create_reference(
         )
 
     print(f"[REFERENCES] saved {ref_id} name={clean_name!r} size={file_size}B (OCR queued)")
-    background_tasks.add_task(_ocr_reference_background, ref_id)
+    background_tasks.add_task(_ocr_reference_background, ref_id, file_bytes)
 
     return JSONResponse(
         status_code=201,
@@ -975,7 +991,7 @@ async def create_from_capture(
         return JSONResponse(status_code=500, content={"success": False, "message": "Failed to save reference", "error": "internal_error"})
 
     if need_background:
-        background_tasks.add_task(_ocr_reference_background, ref_id)
+        background_tasks.add_task(_ocr_reference_background, ref_id, file_bytes)
         ocr_status_out = "pending"
     else:
         ocr_status_out = "success"

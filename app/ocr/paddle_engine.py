@@ -631,13 +631,17 @@ def warmup_engines() -> bool:
         return False
 
 
-def decode_and_limit(image_bytes: bytes, max_side: int):
+def decode_and_limit(
+    image_bytes: bytes,
+    max_side: int,
+    small_img_upscale: float = 1.0,
+    small_img_min_side: int = 0,
+):
     """
-    Decode bytes → BGR ndarray + batasi sisi terpanjang (R2).
+    Decode bytes → BGR ndarray + batasi sisi terpanjang (R2) + pre-upscale opsional
+    untuk gambar label kecil (`min(h, w) < small_img_min_side`).
 
-    Return (img, scale). scale = max_side / max(h,w) bila di-resize, else 1.0.
-    boxes hasil OCR berada pada koordinat gambar resize; bagi dengan scale
-    untuk kembali ke koordinat asli bila diperlukan konsumen.
+    Return (img, scale).
     """
     import cv2
     import numpy as np
@@ -658,7 +662,34 @@ def decode_and_limit(image_bytes: bytes, max_side: int):
     if ms and m > ms:
         scale = ms / float(m)
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    elif small_img_upscale > 1.01 and small_img_min_side > 0 and min(h, w) < small_img_min_side:
+        up = min(float(small_img_upscale), 2.0)
+        if not ms or int(m * up) <= ms:
+            scale = up
+            img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_CUBIC)
     return img, float(scale)
+
+
+def _assess_image_quality(img, scale: float = 1.0) -> dict:
+    """Telemetri ringan kualitas foto (resolusi asli & kontras) untuk observability."""
+    try:
+        import cv2
+        import numpy as np
+
+        h, w = img.shape[:2]
+        orig_w = int(round(w / scale)) if scale and scale > 0 else int(w)
+        orig_h = int(round(h / scale)) if scale and scale > 0 else int(h)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        contrast = float(np.percentile(gray, 95) - np.percentile(gray, 5))
+        return {
+            "width": orig_w,
+            "height": orig_h,
+            "contrast": round(contrast, 1),
+            "low_contrast": bool(contrast < 80.0),
+            "low_res": bool(min(orig_w, orig_h) < 600),
+        }
+    except Exception:
+        return {}
 
 
 def _crop_box(img, box, pad: int = 4):
@@ -831,7 +862,15 @@ def extract_from_bytes(
 
     t0 = time.perf_counter()
     max_side = int(getattr(_cfg, "OCR_MAX_SIDE_PX", 0) or 0)
-    img, scale = decode_and_limit(image_bytes, max_side)
+    small_up = float(getattr(_cfg, "OCR_SMALL_IMG_UPSCALE", 1.5) or 1.0)
+    small_min = int(getattr(_cfg, "OCR_SMALL_IMG_MIN_SIDE", 900) or 0)
+    img, scale = decode_and_limit(
+        image_bytes,
+        max_side,
+        small_img_upscale=small_up,
+        small_img_min_side=small_min,
+    )
+    img_quality = _assess_image_quality(img, scale=scale)
     t_decode = time.perf_counter() - t0
 
     use_lock = _is_gpu_shared()
@@ -955,7 +994,15 @@ def extract_multiscript_from_bytes(
 
     t0 = time.perf_counter()
     max_side = int(getattr(_cfg, "OCR_MAX_SIDE_PX", 0) or 0)
-    img, scale = decode_and_limit(image_bytes, max_side)
+    small_up = float(getattr(_cfg, "OCR_SMALL_IMG_UPSCALE", 1.5) or 1.0)
+    small_min = int(getattr(_cfg, "OCR_SMALL_IMG_MIN_SIDE", 900) or 0)
+    img, scale = decode_and_limit(
+        image_bytes,
+        max_side,
+        small_img_upscale=small_up,
+        small_img_min_side=small_min,
+    )
+    img_quality = _assess_image_quality(img, scale=scale)
     t_decode = time.perf_counter() - t0
 
     base_lang = getattr(_cfg, "RAPIDOCR_MULTISCRIPT_BASE", "latin") or "latin"
@@ -1091,11 +1138,21 @@ def extract_multiscript_from_bytes(
                             cands_by_idx[r["idx"]].append((nt_s, ns_f, skey))
 
                 fb_idxs = {r["idx"] for r in fallback_rows}
+                pos_by_idx = {r["idx"]: pos for pos, r in enumerate(rows)}
                 for r in fallback_rows:
+                    pos = pos_by_idx.get(r["idx"], -1)
+                    neighbor_sc = None
+                    for npos in (pos - 1, pos + 1):
+                        if 0 <= npos < len(rows):
+                            n_sk = rows[npos].get("script")
+                            if n_sk and n_sk != base_lang:
+                                neighbor_sc = n_sk
+                                break
                     best_txt, best_sc, best_sk = select_best_fallback_candidate(
                         r["text"],
                         r["score"],
                         cands_by_idx[r["idx"]],
+                        neighbor_script=neighbor_sc,
                     )
                     if best_sk == "arabic":
                         best_txt = _merge_arabic_missing_percents(r["text"], best_txt)
@@ -1136,6 +1193,7 @@ def extract_multiscript_from_bytes(
         "boxes": boxes_out,
         "lines_raw": lines_raw,
         "image_scale": round(float(scale), 4),
+        "image_quality": img_quality,
         "scripts_used": sorted(scripts_used),
         "timings": {
             "decode_s": round(t_decode, 4),

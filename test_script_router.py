@@ -130,17 +130,38 @@ def test_finnish_and_italian_not_hijacked_by_el():
 
 
 def test_reference_hints_filter_fallbacks():
-    # Kasus 519: AR + wide header box & 2 baris kosong -> semua ikut
+    # Soft-hint policy:
+    # 1. Header eksplisit terkonfirmasi (EL:/AR:/:AR) TETAP dirutekan meski reference_text
+    #    tidak memuat aksara tersebut (mencegah Reference yang gagal baca melumpuhkan Check).
+    # 2. Baris tanpa header (unheaded suspect) tetap disaring oleh script_hints:
+    #    bila script_hints={"latin"} saja, unheaded fallback tidak dijalankan.
     rows_mixed = [
         _row(0, "EL:", 0.95, aspect=1.8),
         _row(1, "MH XPHIMONOIEITE", 0.65),
         _row(2, "AR:", 0.95, aspect=1.8),
         _row(3, "87% (100%)", 0.85),
     ]
-    # Bila Reference hanya Latin+Yunani, arabic tidak dijalankan sama sekali
     sec, _ = plan_multiscript_routes(rows_mixed, ["cyrillic", "el", "arabic"], script_hints={"latin", "el"})
     assert len(sec["el"]) == 1
-    assert sec.get("arabic", []) == []
+    assert len(sec["arabic"]) == 1
+
+    # Unheaded suspect tanpa header eksplisit disaring saat hints={"latin"}
+    rows_unheaded = [_row(0, "XPHIMONOIEITE", 0.60, aspect=6.0)]
+    sec_u, fb_u = plan_multiscript_routes(rows_unheaded, ["cyrillic", "el", "arabic"], script_hints={"latin"})
+    assert all(len(v) == 0 for v in sec_u.values())
+    assert fb_u == []
+
+    # Header RTL Arab (":AR", "as :AR") langsung mengunci section arabic
+    assert infer_header_tag(":AR") == ("AR", "")
+    assert infer_header_tag("as :AR") == ("AR", "as")
+    rows_rtl_ar = [
+        _row(0, "as :AR", 0.68, aspect=6.5),
+        _row(1, "(100%)87%", 0.94, aspect=7.0),
+        _row(2, "Sy 13%", 0.75, aspect=5.0),
+        _row(3, "UK: adidas (UK) Limited", 0.99, aspect=8.0),
+    ]
+    sec_rtl, _ = plan_multiscript_routes(rows_rtl_ar, ["cyrillic", "el", "arabic"], script_hints={"latin"})
+    assert {r["idx"] for r in sec_rtl["arabic"]} == {0, 1, 2}
 
 
 def test_wide_sparse_percent_and_lookalike_headers():

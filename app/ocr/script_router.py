@@ -127,6 +127,9 @@ _HEADER_COLON_RE = re.compile(
     r"^\s*([^\s:.()]{1,4}(?:\s*\((?:US|EU)\))?)\s*[:.]",
     re.IGNORECASE,
 )
+# Header Arab RTL ketika Pass-1 Latin membaca titik dua di kiri (":AR", "as :AR")
+_RTL_ARABIC_HEADER_END_RE = re.compile(r"(?:^|\s)[:.]\s*(AR|АР|АR)\s*$", re.IGNORECASE)
+_RTL_ARABIC_HEADER_START_RE = re.compile(r"^\s*[:.]\s*(AR|АР|АR)(?:\s+(.*))?$", re.IGNORECASE)
 _CUT_LINE_RE = re.compile(r"^[\s\-xX×*>_=.|/\\\u2013\u2014\u2212]+$")
 _PAGE_LINE_RE = re.compile(r"^\s*page\s*\d+\s*/\s*\d+\s*$", re.IGNORECASE)
 _PURE_NUM_META_RE = re.compile(r"^\s*(?:RN#|CA#|\d+(?:[.,/]\d+)?%?)\b", re.IGNORECASE)
@@ -229,6 +232,17 @@ def infer_header_tag(text: str) -> tuple[Optional[str], str]:
         rem = t[m.end():].strip()
         if upper_code in _NON_LATIN_TAG_MAP or upper_code in _DEFINITE_LATIN_TAGS:
             return upper_code, rem
+
+    # Pola header Arab RTL (":AR", "as :AR", ":AR ...") saat Pass-1 Latin membalik posisi ':'
+    m_rtl_start = _RTL_ARABIC_HEADER_START_RE.match(t)
+    if m_rtl_start:
+        rem = (m_rtl_start.group(2) or "").strip()
+        return "AR", rem
+
+    m_rtl_end = _RTL_ARABIC_HEADER_END_RE.search(t)
+    if m_rtl_end:
+        rem = t[:m_rtl_end.start()].strip()
+        return "AR", rem
 
     # Toleransi OCR ketika titik dua ':' hilang setelah tag non-Latin (mis. "RU ..." / "EL ..." / "КК ...")
     # Hindari salah tangkap kata Latin campuran seperti "El HUUHTELUAINETTA" (FI) atau "El cuerpo" (ES).
@@ -424,13 +438,20 @@ def plan_multiscript_routes(
         - section_buckets: {script_key: [row, ...]} untuk baris yang pasti di-route ke 1 skrip.
         - fallback_rows: [row, ...] baris tanpa header yang mencurigakan & perlu tie-break kandidat.
     """
-    allowed = [s for s in available_fallbacks if script_hints is None or s in script_hints]
-    allowed_set = set(allowed)
+    # Soft-hint policy:
+    # - Header eksplisit terkonfirmasi (RU:/BG:/KK:/UK:/EL:/AR:/:AR) SELALU diizinkan
+    #   pada seluruh `available_fallbacks` agar kegagalan baca 1 aksara di Reference
+    #   tidak melumpuhkan Check Label.
+    # - `script_hints` tetap dipakai untuk menyaring selective `fallback_rows` (baris
+    #   tanpa header) sehingga kecepatan & presisi tie-break di /check tetap terjaga.
+    all_available = list(available_fallbacks)
+    all_available_set = set(all_available)
+    fallback_allowed = [s for s in available_fallbacks if script_hints is None or s in script_hints]
 
-    section_buckets: dict[str, list[dict[str, Any]]] = {s: [] for s in allowed}
+    section_buckets: dict[str, list[dict[str, Any]]] = {s: [] for s in all_available}
     fallback_rows: list[dict[str, Any]] = []
 
-    if not allowed:
+    if not all_available:
         return section_buckets, fallback_rows
 
     current_section: Optional[str] = None
@@ -445,7 +466,7 @@ def plan_multiscript_routes(
 
         if tag is not None:
             target = _NON_LATIN_TAG_MAP.get(tag)
-            if target and target in allowed_set:
+            if target and target in all_available_set:
                 should_lock = True
                 if tag in _AMBIGUOUS_NONLATIN_TAGS:
                     should_lock = _confirm_non_latin_section(rows, i, target, rem, score_min)
@@ -485,7 +506,7 @@ def plan_multiscript_routes(
         if in_latin_section and is_clean_latin_line(r["text"], r["score"], r.get("box"), min_score=0.84):
             continue
 
-        if looks_non_latin_suspect(r["text"], r["score"], r.get("box"), score_min=score_min):
+        if fallback_allowed and looks_non_latin_suspect(r["text"], r["score"], r.get("box"), score_min=score_min):
             fallback_rows.append(r)
 
     return section_buckets, fallback_rows
@@ -503,7 +524,7 @@ def plan_post_fallback_propagation(
     Baris di bawahnya yang masih berlabel Latin (bukan header baru/cut-line) akan
     direrouting sekali dalam 1 batch ke skrip yang baru terungkap.
     """
-    allowed = {s for s in available_fallbacks if script_hints is None or s in script_hints}
+    allowed = set(available_fallbacks)
     extra_buckets: dict[str, list[dict[str, Any]]] = {s: [] for s in allowed}
     if not allowed or not fallback_resolved_idxs:
         return extra_buckets
@@ -623,17 +644,24 @@ def select_best_fallback_candidate(
     latin_score: float,
     candidates: list[tuple[str, float, str]],
     switch_margin: float = 0.03,
+    neighbor_script: Optional[str] = None,
 ) -> tuple[str, float, str]:
     """
-    Pilih hasil terbaik pada baris selective fallback.
+    Pilih hasil terbaik pada baris selective fallback berbasis konsistensi isi & tetangga
+    (bukan sekadar selisih skor mentah, karena 2 model sering sama-sama >= 0.85).
 
     Aturan:
-      - Kandidat non-Latin hanya valid jika aksara target dominan (K2: `has_dominant_script`).
+      - Kandidat non-Latin hanya valid jika aksara target dominan (`has_dominant_script`).
       - Jika Pass-1 Latin sangat rendah (< 0.78) atau mengandung simbol korup,
-        kandidat non-Latin valid cukup mencapai >= 0.72 untuk menang.
-      - Jika Pass-1 Latin cukup baik (>= 0.78), non-Latin harus unggul minimal `switch_margin`.
+        kandidat non-Latin valid cukup mencapai >= 0.70 untuk menang.
+      - Jika Pass-1 Latin hanya berisi angka/simbol (`latin_zero_alpha`) pada box lebar
+        dan kandidat memulihkan kata aksara target, kandidat menang pada >= 0.75.
+      - Jika kandidat cocok dengan `neighbor_script` non-Latin, margin switching dilonggarkan
+        (cukup `cand_sc >= best_sc - 0.02` bila kemurnian aksara target >= 0.75).
+      - Sebaliknya, non-Latin harus unggul minimal `switch_margin` dan kemurnian aksara lebih tinggi.
     """
     best_txt, best_sc, best_sk = latin_text, latin_score, "latin"
+    best_rank = -1.0
     latin_counts = count_script_chars(latin_text)
     latin_corrupt = latin_counts["corrupt"] > 0
     latin_zero_alpha = (
@@ -645,17 +673,28 @@ def select_best_fallback_candidate(
         if not nt or not has_dominant_script(nt, cand_sk):
             continue
 
+        cc = count_script_chars(nt)
+        total_alpha = max(1, cc["latin"] + cc["cyrillic"] + cc["el"] + cc["arabic"])
+        purity = cc.get(cand_sk, 0) / total_alpha
+        neighbor_bonus = 0.04 if (neighbor_script and cand_sk == neighbor_script) else 0.0
+        rank = cand_sc + (0.05 * purity) + neighbor_bonus
+
+        wins = False
         if latin_score < 0.78 or latin_corrupt:
-            # Tetap hindari menang jika cuma tebakan 1 huruf acak
-            if cand_sc >= max(0.70, best_sc - 0.05) and len(nt) >= len(latin_text.strip()):
-                best_txt, best_sc, best_sk = nt, cand_sc, cand_sk
+            if cand_sc >= max(0.70, latin_score - 0.05) and len(nt) >= len(latin_text.strip()):
+                wins = True
         elif latin_zero_alpha and len(nt) >= len(latin_text.strip()) + 3:
-            # Baris komposisi hanya terbaca angka di Pass-1 ("87%  13%", "100%  :")
-            # padahal kandidat aksara target memulihkan kata lengkap dengan confidence bagus.
-            if cand_sc >= max(0.75, best_sc - 0.05):
-                best_txt, best_sc, best_sk = nt, cand_sc, cand_sk
+            if cand_sc >= max(0.75, latin_score - 0.05):
+                wins = True
+        elif neighbor_script and cand_sk == neighbor_script and purity >= 0.75:
+            if cand_sc >= latin_score - 0.02:
+                wins = True
         else:
-            if cand_sc >= best_sc + switch_margin:
-                best_txt, best_sc, best_sk = nt, cand_sc, cand_sk
+            if cand_sc >= latin_score + switch_margin and purity >= 0.65:
+                wins = True
+
+        if wins and rank > best_rank:
+            best_txt, best_sc, best_sk = nt, cand_sc, cand_sk
+            best_rank = rank
 
     return best_txt, best_sc, best_sk
