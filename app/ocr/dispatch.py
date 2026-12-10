@@ -40,6 +40,7 @@ def _blank_ocr_result(engine_name: str, profile_name: str, blank_info: dict) -> 
         "raw_text": "",
         "cleaned_text": "none",
         "lines": [],
+        "bold_lines": [],
         "text_present": False,
         "is_empty": False,
         "is_blank": True,
@@ -118,6 +119,8 @@ def extract_label_text_from_bytes(
         }
         if "scripts_used" in raw:
             out_dict["scripts_used"] = raw["scripts_used"]
+        if "bold_lines" in raw:
+            out_dict["bold_lines"] = raw["bold_lines"]
         return out_dict
 
     if engine == "vitstr":
@@ -258,6 +261,8 @@ def extract_label_text(
         }
         if "scripts_used" in out:
             res["scripts_used"] = out["scripts_used"]
+        if "bold_lines" in out:
+            res["bold_lines"] = out["bold_lines"]
         return res
 
     if engine == "vitstr":

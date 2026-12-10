@@ -476,3 +476,11 @@ BLANK_INK_DELTA = float(os.getenv("BLANK_INK_DELTA", "48"))
 BLANK_MIN_INK_RATIO = float(os.getenv("BLANK_MIN_INK_RATIO", "0.0012"))
 BLANK_SOBEL_MIN = float(os.getenv("BLANK_SOBEL_MIN", "45"))
 BLANK_BORDER_TRIM_RATIO = float(os.getenv("BLANK_BORDER_TRIM_RATIO", "0.06"))
+
+# ---------------------------------------------------------------------------
+# Deteksi Teks Bold per Baris (Fase 1 / RENCANA_DETEKSI_TEKS_BOLD_DAN_ICON_LABEL)
+# ---------------------------------------------------------------------------
+BOLD_DETECT_ENABLED = os.getenv("BOLD_DETECT_ENABLED", "true").lower() == "true"
+BOLD_STROKE_MULT = float(os.getenv("BOLD_STROKE_MULT", "1.25"))
+BOLD_DENSITY_MULT = float(os.getenv("BOLD_DENSITY_MULT", "1.12"))
+BOLD_COMPARE_MODE = os.getenv("BOLD_COMPARE_MODE", "warn").strip().lower()  # off | warn | fail

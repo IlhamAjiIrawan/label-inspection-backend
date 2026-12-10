@@ -924,6 +924,7 @@ def _process_single_slot(batch_code: str, slot: int, image_path: Path, reference
         "raw_text": cleaned["raw_text"] if cleaned else "",
         "cleaned_text": cleaned["cleaned_text"] if cleaned else "",
         "lines": cleaned["lines"] if cleaned else [],
+        "bold_lines": ocr_out.get("bold_lines", []),
         "is_empty": is_empty,
         "empty_reason": empty_reason,
         "processed_at": datetime.now(JAKARTA_TZ).isoformat(),

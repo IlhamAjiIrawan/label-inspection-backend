@@ -1187,11 +1187,29 @@ def extract_multiscript_from_bytes(
         for r in final_rows
     ]
     boxes_out = [r["box"] for r in final_rows]
+
+    # Fase 1: Deteksi teks bold per baris / prefix dari crop yang sudah ada (~1-5 ms)
+    t_bold0 = time.perf_counter()
+    bold_lines: list[dict] = []
+    if getattr(_cfg, "BOLD_DETECT_ENABLED", True) and final_rows:
+        try:
+            from app.vision.bold_detector import detect_bold_lines
+
+            bold_lines = detect_bold_lines(
+                final_rows,
+                stroke_mult=float(getattr(_cfg, "BOLD_STROKE_MULT", 1.25) or 1.25),
+                density_mult=float(getattr(_cfg, "BOLD_DENSITY_MULT", 1.12) or 1.12),
+            )
+        except Exception as e:
+            logger.warning(f"Bold detection gagal (diabaikan): {e}")
+    t_bold = time.perf_counter() - t_bold0
+
     t_total_infer = time.perf_counter() - t1
 
     return {
         "boxes": boxes_out,
         "lines_raw": lines_raw,
+        "bold_lines": bold_lines,
         "image_scale": round(float(scale), 4),
         "image_quality": img_quality,
         "scripts_used": sorted(scripts_used),
@@ -1201,6 +1219,7 @@ def extract_multiscript_from_bytes(
             "cls_s": round(t_cls, 4),
             "rec_s": round(t_rec_base + t_route, 4),
             "route_s": round(t_route, 4),
+            "bold_s": round(t_bold, 4),
             "infer_s": round(t_total_infer, 4),
         },
     }
