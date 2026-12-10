@@ -122,10 +122,10 @@ RAPIDOCR_REC_MODEL = os.getenv("RAPIDOCR_REC_MODEL", "small").strip().lower() or
 RAPIDOCR_REC_VERSION = os.getenv("RAPIDOCR_REC_VERSION", "PP-OCRv6").strip() or "PP-OCRv6"  # PP-OCRv6 | PP-OCRv5
 RAPIDOCR_REC_LANG = os.getenv("RAPIDOCR_REC_LANG", "en").strip().lower() or "en"  # en | ch | latin ...
 RAPIDOCR_DET_VERSION = os.getenv("RAPIDOCR_DET_VERSION", "PP-OCRv6").strip() or "PP-OCRv6"
-RAPIDOCR_DET_MODEL = os.getenv("RAPIDOCR_DET_MODEL", "small").strip().lower() or "small"  # tiny | small | medium
+RAPIDOCR_DET_MODEL = os.getenv("RAPIDOCR_DET_MODEL", "medium").strip().lower() or "medium"  # tiny | small | medium
 RAPIDOCR_BOX_THRESH = float(os.getenv("RAPIDOCR_BOX_THRESH", "0.5"))
 RAPIDOCR_TEXT_SCORE = float(os.getenv("RAPIDOCR_TEXT_SCORE", "0.5"))
-RAPIDOCR_UNCLIP_RATIO = float(os.getenv("RAPIDOCR_UNCLIP_RATIO", "1.7"))
+RAPIDOCR_UNCLIP_RATIO = float(os.getenv("RAPIDOCR_UNCLIP_RATIO", "1.6"))
 
 # --- RapidOCR Multi-Aksara (M2-M3: 1x Det + Smart Script Router PP-OCRv5 ONNX) ---
 RAPIDOCR_MULTISCRIPT_ENABLED = os.getenv("RAPIDOCR_MULTISCRIPT_ENABLED", "true").lower() == "true"

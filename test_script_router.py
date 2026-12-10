@@ -298,6 +298,16 @@ def test_tilted_margin_and_truncated_header_recovery():
     )
     assert sk_ru == "cyrillic" and "ПЕРЕДНЯЯ" in best_ru
 
+    # Tag ukuran margin kiri ("TALLA:", "TAM:") dipindahkan tepat sebelum nilainya
+    r_val1 = {"idx": 7, "text": "EXCH/EXTRA", "score": 0.95, "y_min": 210.0, "x_min": 140.0,
+              "box": [[140.0, 210.0], [360.0, 210.0], [360.0, 240.0], [140.0, 240.0]]}
+    r_talla = {"idx": 8, "text": "TALLA:", "score": 0.98, "y_min": 214.0, "x_min": 40.0,
+               "box": [[40.0, 214.0], [120.0, 214.0], [120.0, 242.0], [40.0, 242.0]]}
+    r_val2 = {"idx": 9, "text": "CHICA/EXP/EXTRA", "score": 0.95, "y_min": 244.0, "x_min": 140.0,
+              "box": [[140.0, 244.0], [380.0, 244.0], [380.0, 274.0], [140.0, 274.0]]}
+    reord_sz = reorder_left_margin_headers([r_val1, r_talla, r_val2])
+    assert [r["text"] for r in reord_sz] == ["TALLA:", "EXCH/EXTRA", "CHICA/EXP/EXTRA"]
+
 
 if __name__ == "__main__":
     test_detect_scripts_in_text()

@@ -122,9 +122,9 @@ def detect_scripts_in_text(text: Optional[str]) -> set[str]:
     return scripts
 
 
-# Tag kode bahasa ISO 2 huruf di awal paragraf care label
+# Tag kode bahasa / margin (ISO 2 huruf, EN (US)/(EU), atau tag ukuran seperti TALLA/TAM)
 _HEADER_COLON_RE = re.compile(
-    r"^\s*([^\s:.()]{1,4}(?:\s*\((?:US|EU)\))?)\s*[:.]",
+    r"^\s*([^\s:.()]{1,6}(?:\s*\((?:US|EU)\))?)\s*[:.]",
     re.IGNORECASE,
 )
 # Header Arab RTL ketika Pass-1 Latin membaca titik dua di kiri (":AR", "as :AR")
@@ -197,6 +197,7 @@ _DEFINITE_LATIN_TAGS = {
     "EN", "DE", "FR", "ES", "PT", "IT", "NL", "DA", "SV", "FI", "FL", "F", "NO",
     "ET", "LV", "LT", "PL", "CS", "SK", "HU", "RO", "SL", "HR", "SR", "TR",
     "EG", "MX", "CO", "BR",
+    "TALLA", "TAM", "SIZE", "TAILLE", "GR",
 }
 
 
