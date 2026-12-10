@@ -170,7 +170,13 @@ def _is_wide_sparse_box(text: str, box: Any, counts: dict[str, int] | None = Non
     if aspect is None or aspect <= 4.2:
         return False
     c = counts if counts is not None else count_script_chars(text)
-    return len(text) <= max(8, int(aspect * 1.15)) and c["latin"] < 4
+    if c["latin"] > 4:
+        return False
+    # Izinkan sedikit lebih longgar untuk baris seperti "G: LA: 87%" (10 char di box aspek 7+)
+    # asalkan bukan kalimat Latin utuh.
+    if len(text) <= max(10, int(aspect * 1.45)):
+        return not is_clean_latin_line(text, 0.90, None, min_score=0.86)
+    return False
 
 # Kode bahasa yang pasti non-Latin bila berpasangan dengan isi non-Latin
 _NON_LATIN_TAG_MAP = {
@@ -341,6 +347,11 @@ def looks_non_latin_suspect(
     tag, rem = infer_header_tag(t)
     if tag in _DEFINITE_LATIN_TAGS and (not rem or is_clean_latin_line(rem, score, None, min_score=0.82)):
         return False
+
+    # Tag 1-huruf tak dikenal di awal baris (mis. "G: A: 87%", "G: LA: 87%", "R: :")
+    # sering merupakan tag non-Latin yang terpotong/salah baca Pass-1 ("BG:", "RU:").
+    if re.match(r"^\s*[A-Za-z]\s*[:.]", t) and tag is None and not is_clean_latin_line(t, score, None, min_score=0.86):
+        return True
 
     if c["corrupt"] > 0:
         return True
@@ -563,11 +574,17 @@ def has_arabic_digits_only(text: str, section_script: Optional[str]) -> bool:
     return any(ch.isdigit() for ch in t) and "%" in t
 
 
-def _box_y_bounds(box: Any) -> tuple[float, float] | None:
+def _box_y_bounds(box: Any, left_edge: bool = False) -> tuple[float, float] | None:
     if not box:
         return None
     try:
         pts = np.asarray(box, dtype=np.float32)
+        if left_edge and len(pts) >= 4:
+            # Pada label miring, posisi vertikal tepi kiri kotak lebar (2 titik paling kiri)
+            # jauh lebih akurat dibandingkan min/max seluruh kotak untuk mencocokkan tag margin kiri.
+            order = np.argsort(pts[:, 0])
+            left_pts = pts[order[:2]]
+            return float(left_pts[:, 1].min()), float(left_pts[:, 1].max())
         return float(pts[:, 1].min()), float(pts[:, 1].max())
     except Exception:
         return None
@@ -575,66 +592,77 @@ def _box_y_bounds(box: Any) -> tuple[float, float] | None:
 
 def reorder_left_margin_headers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
-    K1: Pada label miring/kolom terpisah, tag bahasa margin kiri ("HR:", "TR:", "EL:", "DE:")
+    K1: Pada label miring/kolom terpisah, tag bahasa margin kiri ("HR:", "TR:", "EL:", "DE:", "UK")
     kadang berposisi y_min sedikit lebih rendah dari baris pertama teks kanannya sehingga
-    sorting y_min/10 meletakkannya setelah baris ke-1. Pindahkan tag berdiri sendiri ke
-    sebelum baris pasangannya bila overlap vertikal dengan baris sebelumnya lebih besar
-    dibanding baris berikutnya.
+    sorting y_min/10 meletakkannya setelah baris ke-1 (atau ke-2 pada foto miring).
+    Pindahkan tag berdiri sendiri mundur ke sebelum baris pasangannya berdasarkan rentang
+    vertikal tepi kiri kotak teks (`left_edge=True`).
     """
     if len(rows) < 2:
         return rows
 
     ordered = list(rows)
-    i = 1
-    while i < len(ordered):
-        cur = ordered[i]
-        prev = ordered[i - 1]
-        tag, rem = infer_header_tag(cur.get("text", ""))
-        aspect = _box_aspect_ratio(cur.get("box"))
+    for idx in range(1, len(ordered)):
+        j = idx
+        while j > 0:
+            cur = ordered[j]
+            prev = ordered[j - 1]
+            tag, rem = infer_header_tag(cur.get("text", ""))
+            aspect = _box_aspect_ratio(cur.get("box"))
 
-        if (
-            tag is None
-            or tag == "__RESET__"
-            or rem
-            or (aspect is not None and aspect > 3.0)
-            or float(cur.get("x_min", 0.0)) >= float(prev.get("x_min", 0.0)) - 12.0
-        ):
-            i += 1
-            continue
+            if (
+                tag is None
+                or tag == "__RESET__"
+                or rem
+                or (aspect is not None and aspect > 3.0)
+                or float(cur.get("x_min", 0.0)) >= float(prev.get("x_min", 0.0)) - 12.0
+            ):
+                break
 
-        cb = _box_y_bounds(cur.get("box"))
-        pb = _box_y_bounds(prev.get("box"))
-        if cb is None or pb is None:
-            i += 1
-            continue
+            cb = _box_y_bounds(cur.get("box"), left_edge=True)
+            pb = _box_y_bounds(prev.get("box"), left_edge=True)
+            if cb is None or pb is None:
+                break
 
-        cy0, cy1 = cb
-        py0, py1 = pb
-        dy = cy0 - py0
-        if not (0.0 <= dy <= 20.0):
-            i += 1
-            continue
+            cy0, cy1 = cb
+            py0, py1 = pb
+            dy = cy0 - py0
+            yc_cur = 0.5 * (cy0 + cy1)
+            yc_prev = 0.5 * (py0 + py1)
 
-        ch = max(1.0, cy1 - cy0)
-        ph = max(1.0, py1 - py0)
-        ov_prev = max(0.0, min(cy1, py1) - max(cy0, py0)) / min(ch, ph)
-        yc_cur = 0.5 * (cy0 + cy1)
-        yc_prev = 0.5 * (py0 + py1)
-        dist_prev = abs(yc_cur - yc_prev)
+            if -150.0 <= dy < 0.0 and yc_cur < yc_prev:
+                # Pada label miring, posisi tepi kiri tag sudah lebih tinggi dari tepi kiri
+                # baris isi sebelumnya (terbalik saat sort global y_min karena sisi kanan miring ke atas).
+                should_swap = True
+            elif 0.0 <= dy <= 28.0:
+                ch = max(1.0, cy1 - cy0)
+                ph = max(1.0, py1 - py0)
+                ov_prev = max(0.0, min(cy1, py1) - max(cy0, py0)) / min(ch, ph)
+                dist_prev = abs(yc_cur - yc_prev)
 
-        ov_next = 0.0
-        dist_next = float("inf")
-        if i + 1 < len(ordered):
-            nb = _box_y_bounds(ordered[i + 1].get("box"))
-            if nb is not None:
-                ny0, ny1 = nb
-                nh = max(1.0, ny1 - ny0)
-                ov_next = max(0.0, min(cy1, ny1) - max(cy0, ny0)) / min(ch, nh)
-                dist_next = abs(yc_cur - 0.5 * (ny0 + ny1))
+                ov_next = 0.0
+                dist_next = float("inf")
+                if j + 1 < len(ordered):
+                    nb = _box_y_bounds(ordered[j + 1].get("box"), left_edge=True)
+                    if nb is not None:
+                        ny0, ny1 = nb
+                        nh = max(1.0, ny1 - ny0)
+                        ov_next = max(0.0, min(cy1, ny1) - max(cy0, ny0)) / min(ch, nh)
+                        dist_next = abs(yc_cur - 0.5 * (ny0 + ny1))
 
-        if ov_prev > ov_next and dist_prev <= dist_next + 2.0:
-            ordered[i - 1], ordered[i] = cur, prev
-        i += 1
+                # Jangan geser jika baris sebelumnya jauh lebih tinggi tanpa overlap yang jelas
+                # atau bila baris berikutnya lebih cocok secara vertikal.
+                should_swap = (ov_prev > ov_next and dist_prev <= dist_next + 4.0) or (
+                    ov_prev == ov_next and ov_prev > 0.25 and dist_prev + 2.0 < dist_next
+                )
+            else:
+                should_swap = False
+
+            if not should_swap:
+                break
+
+            ordered[j - 1], ordered[j] = cur, prev
+            j -= 1
 
     return ordered
 
@@ -664,9 +692,9 @@ def select_best_fallback_candidate(
     best_rank = -1.0
     latin_counts = count_script_chars(latin_text)
     latin_corrupt = latin_counts["corrupt"] > 0
-    latin_zero_alpha = (
-        latin_counts["latin"] + latin_counts["cyrillic"] + latin_counts["el"] + latin_counts["arabic"]
-    ) == 0
+    latin_alpha = latin_counts["latin"] + latin_counts["cyrillic"] + latin_counts["el"] + latin_counts["arabic"]
+    latin_zero_alpha = latin_alpha == 0
+    latin_sparse_alpha = latin_alpha <= 4
 
     for cand_txt, cand_sc, cand_sk in candidates:
         nt = (cand_txt or "").strip()
@@ -685,6 +713,16 @@ def select_best_fallback_candidate(
                 wins = True
         elif latin_zero_alpha and len(nt) >= len(latin_text.strip()) + 3:
             if cand_sc >= max(0.75, latin_score - 0.05):
+                wins = True
+        elif (
+            latin_sparse_alpha
+            and cc.get(cand_sk, 0) >= 6
+            and purity >= 0.75
+            and len(nt) >= len(latin_text.strip()) + 5
+        ):
+            # Pass-1 Latin hanya membaca <=4 huruf (mis. "R: :", "G: A: 87%", ": 100%")
+            # sementara model skrip target memulihkan >=6 huruf murni dengan skor kuat.
+            if cand_sc >= max(0.84, latin_score - 0.06):
                 wins = True
         elif neighbor_script and cand_sk == neighbor_script and purity >= 0.75:
             if cand_sc >= latin_score - 0.02:

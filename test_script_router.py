@@ -267,6 +267,38 @@ def test_mitigation_k1_k4_consistency():
     assert fb_fi == []
 
 
+def test_tilted_margin_and_truncated_header_recovery():
+    from app.ocr.script_router import looks_non_latin_suspect, reorder_left_margin_headers
+
+    # Kasus REF_683: label miring -> tepi kiri (p0, p3) kotak paragraf berada di y~132/175,
+    # sedangkan y_min keseluruhan berada di ujung kanan (24.8/77.9). EL: di margin kiri harus mundur ke index 0.
+    r0 = {"idx": 0, "text": "MH XPHEIMONIOIEITE MAAAKTIKA", "score": 0.945, "y_min": 24.8, "x_min": 242.8,
+          "box": [[242.8, 102.0], [1028.4, 24.8], [1028.4, 85.0], [242.8, 161.7]]}
+    r1 = {"idx": 1, "text": "YOAEMATON/ XPHZIMONOIEITE", "score": 0.932, "y_min": 77.9, "x_min": 245.1,
+          "box": [[245.1, 146.0], [981.7, 77.9], [981.7, 134.0], [245.1, 202.9]]}
+    r_el = {"idx": 2, "text": "EL:", "score": 0.965, "y_min": 112.1, "x_min": 134.2,
+            "box": [[134.2, 114.0], [224.1, 112.1], [224.1, 168.0], [134.2, 172.3]]}
+    r2 = {"idx": 3, "text": "ANANO ANOPYTIANTIKO MONOI", "score": 0.919, "y_min": 120.4, "x_min": 244.0,
+          "box": [[244.0, 190.0], [981.7, 120.4], [981.7, 180.0], [244.0, 250.1]]}
+    reordered = reorder_left_margin_headers([r0, r1, r_el, r2])
+    assert reordered[0]["text"] == "EL:"
+
+    # Kasus REF_691 & CHK_slot2: tag 1 huruf terpotong ("G: LA: 87%", "R: :") harus masuk fallback & menang ke Sirilik
+    box_691 = [[91.0, 86.0], [595.0, 86.0], [595.0, 157.0], [91.0, 157.0]]
+    assert looks_non_latin_suspect("G: LA: 87%", 0.884, box_691, score_min=0.82) is True
+    assert looks_non_latin_suspect("R:  :", 0.941, box_691, score_min=0.82) is True
+
+    best_bg, _, sk_bg = select_best_fallback_candidate(
+        "G: LA: 87%", 0.884, [("ВG: ПРЕДНИЦА: 87% НАЙЛОН", 0.950, "cyrillic")]
+    )
+    assert sk_bg == "cyrillic" and "ПРЕДНИЦА" in best_bg
+
+    best_ru, _, sk_ru = select_best_fallback_candidate(
+        "R:  :", 0.941, [("РU: ПЕРЕДНЯЯ СТОРОНА:", 0.961, "cyrillic")]
+    )
+    assert sk_ru == "cyrillic" and "ПЕРЕДНЯЯ" in best_ru
+
+
 if __name__ == "__main__":
     test_detect_scripts_in_text()
     test_looks_critical_skips_plain_percent()
@@ -277,4 +309,5 @@ if __name__ == "__main__":
     test_reference_hints_filter_fallbacks()
     test_wide_sparse_percent_and_lookalike_headers()
     test_mitigation_k1_k4_consistency()
-    print("ALL 9 SCRIPT ROUTER & CRITICAL TESTS PASSED!")
+    test_tilted_margin_and_truncated_header_recovery()
+    print("ALL 10 SCRIPT ROUTER & CRITICAL TESTS PASSED!")
