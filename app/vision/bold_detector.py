@@ -254,6 +254,12 @@ def detect_bold_lines(
                 (px_rel >= stroke_mult and ratio_rel >= 1.12 and dens_rel >= density_mult)
                 or (px_rel >= stroke_mult * 1.12 and dens_rel >= 1.05)
                 or (bold_score >= stroke_mult * 1.04 and px_rel >= 1.18 and dens_rel >= density_mult)
+                or (
+                    bold_score >= stroke_mult * 1.04
+                    and px_rel >= 1.16
+                    and ratio_rel >= 1.25
+                    and dens_rel >= density_mult
+                )
             )
         )
 
@@ -279,6 +285,10 @@ def detect_bold_lines(
                             and l_dens_vs_r >= 1.10
                         ) or (
                             l_px_vs_r >= 1.32 and l_px_vs_base >= 1.15
+                        ) or (
+                            l_px_vs_r >= 1.12
+                            and l_px_vs_base >= 1.12
+                            and l_dens_vs_r >= 1.45
                         ):
                             bold_prefix = prefix_tok
 

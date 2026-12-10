@@ -831,7 +831,13 @@ def _cleanup_old_batches(keep_batch_code: str) -> dict:
     return stats
 
 
-def _process_single_slot(batch_code: str, slot: int, image_path: Path, reference_text: Optional[str] = None) -> dict:
+def _process_single_slot(
+    batch_code: str,
+    slot: int,
+    image_path: Path,
+    reference_text: Optional[str] = None,
+    reference_bold_lines: Optional[list] = None,
+) -> dict:
     """Proses 1 slot via dispatcher OCR (RapidOCR default, Tesseract fallback).
 
     COMPARE_TEXT_SIMILARITY_PLAN (2026-09-12): bila reference_text diberikan dan
@@ -951,6 +957,31 @@ def _process_single_slot(batch_code: str, slot: int, image_path: Path, reference
                 result.get("lines", []),
                 SIMILARITY_PASS_THRESHOLD,
             )
+            # Fase 1 Bold Compare (Mode warn/fail): bandingkan bold Reference vs Check.
+            # Mode 'warn' (default): TIDAK mengubah score maupun verdict, hanya kirim flag peringatan.
+            try:
+                from app.config import BOLD_COMPARE_MODE, BOLD_DETECT_ENABLED
+            except ImportError:
+                BOLD_COMPARE_MODE, BOLD_DETECT_ENABLED = "warn", True
+            if BOLD_DETECT_ENABLED and BOLD_COMPARE_MODE in ("warn", "fail") and reference_bold_lines:
+                try:
+                    from app.vision.bold_detector import compare_bold_lines
+
+                    bcmp = compare_bold_lines(reference_bold_lines, result.get("bold_lines"))
+                    sim["bold_diff"] = not bool(bcmp.get("bold_match", True))
+                    sim["bold_compare_mode"] = BOLD_COMPARE_MODE
+                    sim["bold_missing"] = bcmp.get("missing_bold", [])
+                    sim["bold_extra"] = bcmp.get("extra_bold", [])
+                    if sim["bold_diff"]:
+                        print(
+                            f"[COMPARE BOLD {BOLD_COMPARE_MODE.upper()}] batch={batch_code} slot={slot} "
+                            f"missing={sim['bold_missing']} extra={sim['bold_extra']}"
+                        )
+                        if BOLD_COMPARE_MODE == "fail" and sim.get("verdict") == "PASS":
+                            sim["verdict"] = "FAIL"
+                            sim["reason"] = "bold_mismatch"
+                except Exception as be:
+                    logger.warning(f"[COMPARE BOLD] slot{slot} {batch_code} exception: {be}")
             result["similarity"] = sim
             result["reference_excerpt"] = str(reference_text or "")[:120]
 
@@ -1319,6 +1350,7 @@ def _process_batch_ocr(batch_code: str):
     ref_text_back: Optional[str] = None
     ref_text_fallback: Optional[str] = None  # backward compat (lama tanpa sisi)
     ref_map: dict = {}  # FIX_WRONG_REFERENCE (2026-10-07): map slot -> teks acuan
+    ref_bold_map: dict = {}  # Fase 1 Bold Compare: map str(slot) -> bold_lines acuan
     ref_source = "missing"
     try:
         cmp_req_path = _batch_dir(batch_code) / "compare_request.json"
@@ -1333,6 +1365,9 @@ def _process_batch_ocr(batch_code: str):
             # BARU (FIX_WRONG_REFERENCE 2026-10-07): map acuan per slot.
             # Bentuk: dict {"1": teks} / list [teks1, ...] / string JSON.
             ref_map = _normalize_ref_map(cmp_req.get("reference_texts"))
+            _raw_rbm = cmp_req.get("reference_bold_lines")
+            if isinstance(_raw_rbm, dict):
+                ref_bold_map = {str(k): v for k, v in _raw_rbm.items() if isinstance(v, list)}
             if ref_text_front or ref_text_back:
                 ref_source = "body_dual"
             elif ref_text_fallback:
@@ -1412,7 +1447,14 @@ def _process_batch_ocr(batch_code: str):
             except Exception:
                 pass
 
-            res = _process_single_slot(batch_code, slot, img_path, reference_text=slot_ref_text)
+            slot_ref_bold = ref_bold_map.get(str(slot))
+            res = _process_single_slot(
+                batch_code,
+                slot,
+                img_path,
+                reference_text=slot_ref_text,
+                reference_bold_lines=slot_ref_bold,
+            )
             res["side"] = slot_side  # TAMBAH field side ke result
             res["ref_source"] = ref_src  # FIX_WRONG_REFERENCE: sumber acuan (diagnostik, aditif)
             # Persist side ke slot JSON (overwrite yang ditulis _process_single_slot)
@@ -2024,6 +2066,7 @@ async def process_check_batch(
     reference_filename: Optional[str] = None
     # FIX_WRONG_REFERENCE (2026-10-07): map acuan per slot (dict/list/str-JSON).
     reference_texts = None
+    reference_bold_lines = None
     set_code: Optional[str] = None
     sheet_no: Optional[int] = None
     sheet_count: Optional[int] = None
@@ -2045,6 +2088,7 @@ async def process_check_batch(
                 reference_filename = body.get("reference_filename") or body.get("referenceFilename")
                 # FIX_WRONG_REFERENCE (2026-10-07): map acuan per slot.
                 reference_texts = body.get("reference_texts") or body.get("referenceTexts")
+                reference_bold_lines = body.get("reference_bold_lines") or body.get("referenceBoldLines")
     except Exception:
         pass
     # 2. Try query param
@@ -2240,6 +2284,11 @@ async def process_check_batch(
                         cmp_req["reference_texts"] = json.loads(json.dumps(reference_texts))
                     except Exception:
                         cmp_req["reference_texts"] = str(reference_texts)[:20000]
+            if isinstance(reference_bold_lines, dict) and reference_bold_lines:
+                try:
+                    cmp_req["reference_bold_lines"] = json.loads(json.dumps(reference_bold_lines))
+                except Exception:
+                    pass
             if set_code:
                 cmp_req["set_code"] = str(set_code)[:64]
             if sheet_no is not None:
