@@ -484,3 +484,18 @@ BOLD_DETECT_ENABLED = os.getenv("BOLD_DETECT_ENABLED", "true").lower() == "true"
 BOLD_STROKE_MULT = float(os.getenv("BOLD_STROKE_MULT", "1.25"))
 BOLD_DENSITY_MULT = float(os.getenv("BOLD_DENSITY_MULT", "1.12"))
 BOLD_COMPARE_MODE = os.getenv("BOLD_COMPARE_MODE", "warn").strip().lower()  # off | warn | fail
+
+# ---------------------------------------------------------------------------
+# Deteksi & Klasifikasi Icon Care Label (Fase 2A + 2B / Opsi A)
+# ---------------------------------------------------------------------------
+ICON_DETECT_ENABLED = os.getenv("ICON_DETECT_ENABLED", "true").lower() == "true"
+ICON_MIN_AREA_PX = int(os.getenv("ICON_MIN_AREA_PX", "180"))
+ICON_SIMILARITY_THRESHOLD = float(os.getenv("ICON_SIMILARITY_THRESHOLD", "0.82"))
+ICON_CLASSIFY_ENABLED = os.getenv("ICON_CLASSIFY_ENABLED", "true").lower() == "true"
+ICON_CLASSIFY_THRESHOLD = float(os.getenv("ICON_CLASSIFY_THRESHOLD", "0.72"))
+_raw_icon_tmpl_dir = Path(os.getenv("ICON_TEMPLATE_DIR", "app/vision/icon_templates"))
+if not _raw_icon_tmpl_dir.is_absolute():
+    ICON_TEMPLATE_DIR = (Path(__file__).resolve().parent.parent / _raw_icon_tmpl_dir).resolve()
+else:
+    ICON_TEMPLATE_DIR = _raw_icon_tmpl_dir.resolve()
+ICON_COMPARE_MODE = os.getenv("ICON_COMPARE_MODE", "warn").strip().lower()  # off | warn | strict

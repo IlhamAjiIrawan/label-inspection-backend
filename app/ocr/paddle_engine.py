@@ -891,6 +891,23 @@ def extract_from_bytes(
         t_infer = time.perf_counter() - t1
 
         parsed = _parse_output(out, {"decode_s": round(t_decode, 4), "infer_s": round(t_infer, 4)})
+    t_icon0 = time.perf_counter()
+    icon_summary: dict = {"icon_count": 0, "icons": [], "icon_boxes": [], "labels": [], "formatted_text": "[]"}
+    if getattr(_cfg, "ICON_DETECT_ENABLED", True):
+        try:
+            from app.vision.icon_classifier import detect_and_classify_icons
+
+            _rows_for_icon = [
+                {"box": b, "text": l.get("text", ""), "rec_score": l.get("rec_score", 1.0)}
+                for l, b in zip(parsed.get("lines_raw") or [], parsed.get("boxes") or [])
+            ]
+            icon_summary = detect_and_classify_icons(img, ocr_rows=_rows_for_icon)
+        except Exception as e:
+            logger.warning(f"Icon detection gagal (diabaikan): {e}")
+    t_icon = time.perf_counter() - t_icon0
+    if isinstance(parsed.get("timings"), dict):
+        parsed["timings"]["icon_s"] = round(t_icon, 4)
+    parsed["icon_summary"] = icon_summary
     parsed["image_scale"] = round(float(scale), 4)
     return parsed
 
@@ -1030,9 +1047,21 @@ def extract_multiscript_from_bytes(
         except Exception as e:
             t_det = time.perf_counter() - t1
             logger.debug(f"[OCR MULTISCRIPT] Tidak ada box terdeteksi: {e}")
+            t_icon0 = time.perf_counter()
+            icon_summary: dict = {"icon_count": 0, "icons": [], "icon_boxes": [], "labels": [], "formatted_text": "[]"}
+            if getattr(_cfg, "ICON_DETECT_ENABLED", True):
+                try:
+                    from app.vision.icon_classifier import detect_and_classify_icons
+
+                    icon_summary = detect_and_classify_icons(img, ocr_rows=[])
+                except Exception as ie:
+                    logger.warning(f"Icon detection gagal (diabaikan): {ie}")
+            t_icon = time.perf_counter() - t_icon0
             return {
                 "boxes": [],
                 "lines_raw": [],
+                "bold_lines": [],
+                "icon_summary": icon_summary,
                 "image_scale": round(float(scale), 4),
                 "scripts_used": [base_lang],
                 "timings": {
@@ -1041,6 +1070,8 @@ def extract_multiscript_from_bytes(
                     "cls_s": 0.0,
                     "rec_s": 0.0,
                     "route_s": 0.0,
+                    "bold_s": 0.0,
+                    "icon_s": round(t_icon, 4),
                     "infer_s": round(t_det, 4),
                 },
             }
@@ -1204,12 +1235,25 @@ def extract_multiscript_from_bytes(
             logger.warning(f"Bold detection gagal (diabaikan): {e}")
     t_bold = time.perf_counter() - t_bold0
 
+    # Fase 2A + 2B: Deteksi & klasifikasi care symbols / icon ISO 3758
+    t_icon0 = time.perf_counter()
+    icon_summary: dict = {"icon_count": 0, "icons": [], "icon_boxes": [], "labels": [], "formatted_text": "[]"}
+    if getattr(_cfg, "ICON_DETECT_ENABLED", True):
+        try:
+            from app.vision.icon_classifier import detect_and_classify_icons
+
+            icon_summary = detect_and_classify_icons(img, ocr_rows=final_rows)
+        except Exception as e:
+            logger.warning(f"Icon detection gagal (diabaikan): {e}")
+    t_icon = time.perf_counter() - t_icon0
+
     t_total_infer = time.perf_counter() - t1
 
     return {
         "boxes": boxes_out,
         "lines_raw": lines_raw,
         "bold_lines": bold_lines,
+        "icon_summary": icon_summary,
         "image_scale": round(float(scale), 4),
         "image_quality": img_quality,
         "scripts_used": sorted(scripts_used),
@@ -1220,6 +1264,7 @@ def extract_multiscript_from_bytes(
             "rec_s": round(t_rec_base + t_route, 4),
             "route_s": round(t_route, 4),
             "bold_s": round(t_bold, 4),
+            "icon_s": round(t_icon, 4),
             "infer_s": round(t_total_infer, 4),
         },
     }

@@ -62,6 +62,7 @@ def build_callback_payload(
         "cleaned_text": ocr_result.get("cleaned_text", ""),
         "lines": ocr_result.get("lines", []),
         "bold_lines": ocr_result.get("bold_lines", []),
+        "icon_summary": ocr_result.get("icon_summary"),
         "status": ocr_result.get("status", "unknown"),
         "engine": ocr_result.get("engine", "tesseract"),
         "language": ocr_result.get("language", "eng"),

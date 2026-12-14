@@ -837,6 +837,7 @@ def _process_single_slot(
     image_path: Path,
     reference_text: Optional[str] = None,
     reference_bold_lines: Optional[list] = None,
+    reference_icon_summary: Optional[dict] = None,
 ) -> dict:
     """Proses 1 slot via dispatcher OCR (RapidOCR default, Tesseract fallback).
 
@@ -931,6 +932,7 @@ def _process_single_slot(
         "cleaned_text": cleaned["cleaned_text"] if cleaned else "",
         "lines": cleaned["lines"] if cleaned else [],
         "bold_lines": ocr_out.get("bold_lines", []),
+        "icon_summary": ocr_out.get("icon_summary"),
         "is_empty": is_empty,
         "empty_reason": empty_reason,
         "processed_at": datetime.now(JAKARTA_TZ).isoformat(),
@@ -982,6 +984,52 @@ def _process_single_slot(
                             sim["reason"] = "bold_mismatch"
                 except Exception as be:
                     logger.warning(f"[COMPARE BOLD] slot{slot} {batch_code} exception: {be}")
+            # Fase 2C + 3 Icon Compare (Mode warn/strict): bandingkan simbol care label Reference vs Check.
+            try:
+                from app.config import ICON_COMPARE_MODE, ICON_DETECT_ENABLED, ICON_SIMILARITY_THRESHOLD
+            except ImportError:
+                ICON_COMPARE_MODE, ICON_DETECT_ENABLED, ICON_SIMILARITY_THRESHOLD = "warn", True, 0.82
+            if ICON_DETECT_ENABLED and ICON_COMPARE_MODE in ("warn", "strict", "fail") and reference_icon_summary:
+                try:
+                    from app.vision.icon_detector import compare_icons
+
+                    icmp = compare_icons(
+                        reference_icon_summary,
+                        result.get("icon_summary"),
+                        similarity_threshold=ICON_SIMILARITY_THRESHOLD,
+                    )
+                    sim["icon_match"] = bool(icmp.get("icon_match", True))
+                    sim["icon_diff"] = not sim["icon_match"]
+                    sim["icon_score"] = icmp.get("icon_score", 1.0)
+                    sim["icon_compare_mode"] = ICON_COMPARE_MODE
+                    sim["icon_count_ref"] = icmp.get("icon_count_ref", 0)
+                    sim["icon_count_check"] = icmp.get("icon_count_check", 0)
+                    sim["icon_labels_ref"] = icmp.get("icon_labels_ref", "[]")
+                    sim["icon_labels_check"] = icmp.get("icon_labels_check", "[]")
+                    sim["icon_label_diffs"] = icmp.get("icon_label_diffs", [])
+                    sim["icon_notes"] = icmp.get("icon_notes")
+                    result["visual_checks"] = {
+                        "bold_match": not bool(sim.get("bold_diff", False)),
+                        "bold_diffs": (sim.get("bold_missing") or []) + (sim.get("bold_extra") or []),
+                        "icon_match": sim["icon_match"],
+                        "icon_score": sim["icon_score"],
+                        "icon_count_ref": sim["icon_count_ref"],
+                        "icon_count_check": sim["icon_count_check"],
+                        "icon_labels_ref": sim["icon_labels_ref"],
+                        "icon_labels_check": sim["icon_labels_check"],
+                        "icon_label_diffs": sim["icon_label_diffs"],
+                        "icon_notes": sim["icon_notes"],
+                    }
+                    if sim["icon_diff"]:
+                        print(
+                            f"[COMPARE ICON {ICON_COMPARE_MODE.upper()}] batch={batch_code} slot={slot} "
+                            f"score={sim['icon_score']} ref={sim['icon_labels_ref']} check={sim['icon_labels_check']}"
+                        )
+                        if ICON_COMPARE_MODE in ("strict", "fail") and sim.get("verdict") == "PASS":
+                            sim["verdict"] = "FAIL"
+                            sim["reason"] = "icon_mismatch"
+                except Exception as ie:
+                    logger.warning(f"[COMPARE ICON] slot{slot} {batch_code} exception: {ie}")
             result["similarity"] = sim
             result["reference_excerpt"] = str(reference_text or "")[:120]
 
@@ -1351,6 +1399,7 @@ def _process_batch_ocr(batch_code: str):
     ref_text_fallback: Optional[str] = None  # backward compat (lama tanpa sisi)
     ref_map: dict = {}  # FIX_WRONG_REFERENCE (2026-10-07): map slot -> teks acuan
     ref_bold_map: dict = {}  # Fase 1 Bold Compare: map str(slot) -> bold_lines acuan
+    ref_icon_map: dict = {}  # Fase 3 Icon Compare: map str(slot) -> icon_summary acuan
     ref_source = "missing"
     try:
         cmp_req_path = _batch_dir(batch_code) / "compare_request.json"
@@ -1368,6 +1417,9 @@ def _process_batch_ocr(batch_code: str):
             _raw_rbm = cmp_req.get("reference_bold_lines")
             if isinstance(_raw_rbm, dict):
                 ref_bold_map = {str(k): v for k, v in _raw_rbm.items() if isinstance(v, list)}
+            _raw_rim = cmp_req.get("reference_icon_summaries")
+            if isinstance(_raw_rim, dict):
+                ref_icon_map = {str(k): v for k, v in _raw_rim.items() if isinstance(v, dict)}
             if ref_text_front or ref_text_back:
                 ref_source = "body_dual"
             elif ref_text_fallback:
@@ -1448,12 +1500,14 @@ def _process_batch_ocr(batch_code: str):
                 pass
 
             slot_ref_bold = ref_bold_map.get(str(slot))
+            slot_ref_icon = ref_icon_map.get(str(slot))
             res = _process_single_slot(
                 batch_code,
                 slot,
                 img_path,
                 reference_text=slot_ref_text,
                 reference_bold_lines=slot_ref_bold,
+                reference_icon_summary=slot_ref_icon,
             )
             res["side"] = slot_side  # TAMBAH field side ke result
             res["ref_source"] = ref_src  # FIX_WRONG_REFERENCE: sumber acuan (diagnostik, aditif)
@@ -2067,6 +2121,7 @@ async def process_check_batch(
     # FIX_WRONG_REFERENCE (2026-10-07): map acuan per slot (dict/list/str-JSON).
     reference_texts = None
     reference_bold_lines = None
+    reference_icon_summaries = None
     set_code: Optional[str] = None
     sheet_no: Optional[int] = None
     sheet_count: Optional[int] = None
@@ -2089,6 +2144,7 @@ async def process_check_batch(
                 # FIX_WRONG_REFERENCE (2026-10-07): map acuan per slot.
                 reference_texts = body.get("reference_texts") or body.get("referenceTexts")
                 reference_bold_lines = body.get("reference_bold_lines") or body.get("referenceBoldLines")
+                reference_icon_summaries = body.get("reference_icon_summaries") or body.get("referenceIconSummaries")
     except Exception:
         pass
     # 2. Try query param
@@ -2287,6 +2343,11 @@ async def process_check_batch(
             if isinstance(reference_bold_lines, dict) and reference_bold_lines:
                 try:
                     cmp_req["reference_bold_lines"] = json.loads(json.dumps(reference_bold_lines))
+                except Exception:
+                    pass
+            if isinstance(reference_icon_summaries, dict) and reference_icon_summaries:
+                try:
+                    cmp_req["reference_icon_summaries"] = json.loads(json.dumps(reference_icon_summaries))
                 except Exception:
                     pass
             if set_code:

@@ -1,0 +1,286 @@
+{
+  "version": "1.0",
+  "standard": "ISO-3758",
+  "size": 64,
+  "symbols": [
+    {
+      "code": "wash_30",
+      "label": "Machine Wash Cold",
+      "family": "wash",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "temp": "30",
+      "file": "wash_30.png"
+    },
+    {
+      "code": "wash_30_delicate",
+      "label": "Machine Wash Cold Delicate",
+      "family": "wash",
+      "underlines": 1,
+      "dots": 0,
+      "has_cross": false,
+      "temp": "30",
+      "file": "wash_30_delicate.png"
+    },
+    {
+      "code": "wash_30_very_delicate",
+      "label": "Machine Wash Cold Very Delicate",
+      "family": "wash",
+      "underlines": 2,
+      "dots": 0,
+      "has_cross": false,
+      "temp": "30",
+      "file": "wash_30_very_delicate.png"
+    },
+    {
+      "code": "wash_40",
+      "label": "Machine Wash Warm",
+      "family": "wash",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "temp": "40",
+      "file": "wash_40.png"
+    },
+    {
+      "code": "wash_40_delicate",
+      "label": "Machine Wash Warm Delicate",
+      "family": "wash",
+      "underlines": 1,
+      "dots": 0,
+      "has_cross": false,
+      "temp": "40",
+      "file": "wash_40_delicate.png"
+    },
+    {
+      "code": "wash_60",
+      "label": "Machine Wash Hot",
+      "family": "wash",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "temp": "60",
+      "file": "wash_60.png"
+    },
+    {
+      "code": "wash_normal",
+      "label": "Machine Wash",
+      "family": "wash",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "temp": null,
+      "file": "wash_normal.png"
+    },
+    {
+      "code": "hand_wash",
+      "label": "Hand Wash",
+      "family": "wash",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "temp": null,
+      "file": "hand_wash.png"
+    },
+    {
+      "code": "do_not_wash",
+      "label": "Do Not Wash",
+      "family": "wash",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": true,
+      "temp": null,
+      "file": "do_not_wash.png"
+    },
+    {
+      "code": "bleach_allowed",
+      "label": "Bleach Allowed",
+      "family": "bleach",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "bleach_allowed.png"
+    },
+    {
+      "code": "non_chlorine_bleach",
+      "label": "Non-Chlorine Bleach Only",
+      "family": "bleach",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "non_chlorine_bleach.png"
+    },
+    {
+      "code": "no_bleach",
+      "label": "Do Not Bleach",
+      "family": "bleach",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": true,
+      "file": "no_bleach.png"
+    },
+    {
+      "code": "tumble_dry_normal",
+      "label": "Tumble Dry Normal",
+      "family": "tumble_dry",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "tumble_dry_normal.png"
+    },
+    {
+      "code": "tumble_dry_low",
+      "label": "Tumble Dry Low",
+      "family": "tumble_dry",
+      "underlines": 0,
+      "dots": 1,
+      "has_cross": false,
+      "file": "tumble_dry_low.png"
+    },
+    {
+      "code": "tumble_dry_medium",
+      "label": "Tumble Dry Medium",
+      "family": "tumble_dry",
+      "underlines": 0,
+      "dots": 2,
+      "has_cross": false,
+      "file": "tumble_dry_medium.png"
+    },
+    {
+      "code": "tumble_dry_high",
+      "label": "Tumble Dry High",
+      "family": "tumble_dry",
+      "underlines": 0,
+      "dots": 3,
+      "has_cross": false,
+      "file": "tumble_dry_high.png"
+    },
+    {
+      "code": "do_not_tumble_dry",
+      "label": "Do Not Tumble Dry",
+      "family": "tumble_dry",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": true,
+      "file": "do_not_tumble_dry.png"
+    },
+    {
+      "code": "line_dry",
+      "label": "Line Dry",
+      "family": "natural_dry",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "line_dry.png"
+    },
+    {
+      "code": "drip_dry",
+      "label": "Drip Dry",
+      "family": "natural_dry",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "drip_dry.png"
+    },
+    {
+      "code": "dry_flat",
+      "label": "Dry Flat",
+      "family": "natural_dry",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "dry_flat.png"
+    },
+    {
+      "code": "dry_in_shade",
+      "label": "Dry In Shade",
+      "family": "natural_dry",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "dry_in_shade.png"
+    },
+    {
+      "code": "iron",
+      "label": "Iron",
+      "family": "iron",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "iron.png"
+    },
+    {
+      "code": "cool_iron",
+      "label": "Cool Iron",
+      "family": "iron",
+      "underlines": 0,
+      "dots": 1,
+      "has_cross": false,
+      "file": "cool_iron.png"
+    },
+    {
+      "code": "warm_iron",
+      "label": "Warm Iron",
+      "family": "iron",
+      "underlines": 0,
+      "dots": 2,
+      "has_cross": false,
+      "file": "warm_iron.png"
+    },
+    {
+      "code": "hot_iron",
+      "label": "Hot Iron",
+      "family": "iron",
+      "underlines": 0,
+      "dots": 3,
+      "has_cross": false,
+      "file": "hot_iron.png"
+    },
+    {
+      "code": "no_iron",
+      "label": "Do Not Iron",
+      "family": "iron",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": true,
+      "file": "no_iron.png"
+    },
+    {
+      "code": "dry_clean",
+      "label": "Dry Clean",
+      "family": "dry_clean",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "dry_clean.png"
+    },
+    {
+      "code": "dry_clean_p",
+      "label": "Dry Clean (PCE)",
+      "family": "dry_clean",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "dry_clean_p.png"
+    },
+    {
+      "code": "dry_clean_f",
+      "label": "Dry Clean (Petroleum)",
+      "family": "dry_clean",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": false,
+      "file": "dry_clean_f.png"
+    },
+    {
+      "code": "no_dry_clean",
+      "label": "Do Not Dry Clean",
+      "family": "dry_clean",
+      "underlines": 0,
+      "dots": 0,
+      "has_cross": true,
+      "file": "no_dry_clean.png"
+    }
+  ]
+}
