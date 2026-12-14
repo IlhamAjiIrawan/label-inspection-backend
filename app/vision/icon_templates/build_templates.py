@@ -68,26 +68,40 @@ def _draw_dots(canvas: np.ndarray, count: int, cy: int = 32, r: int = 3) -> None
         cv2.circle(canvas, (32 + dx, cy), r, 255, -1, lineType=cv2.LINE_AA)
 
 
-def _make_wash(temp: str | None = None, underlines: int = 0, cross: bool = False) -> np.ndarray:
+def _make_wash(
+    temp: str | None = None,
+    underlines: int = 0,
+    cross: bool = False,
+    t: int = 3,
+    tight_underline: bool = False,
+) -> np.ndarray:
     c = _blank()
-    y_bot = 52 if underlines == 0 else (38 if underlines == 1 else 32)
-    y_top = 14 if underlines == 0 else (10 if underlines == 1 else 7)
-    _draw_tub(c, y_top=y_top, y_bot=y_bot, t=3)
+    if tight_underline and underlines == 1:
+        # Gaya Adidas/Euro: bak cuci besar + garis bawah delicate rapat tepat di bawah dasar bak
+        y_top, y_bot = 10, 45
+    else:
+        y_bot = 52 if underlines == 0 else (38 if underlines == 1 else 32)
+        y_top = 14 if underlines == 0 else (10 if underlines == 1 else 7)
+    if cross and t <= 2:
+        # Gaya Adidas/Euro: bak cuci sedikit lebih ramping agar silang X menonjol di sudut
+        y_top, y_bot = 16, 46
+    _draw_tub(c, y_top=y_top, y_bot=y_bot, t=t)
     if temp:
-        sc = 0.50 if underlines == 0 else (0.44 if underlines == 1 else 0.38)
+        sc = 0.50 if (underlines == 0 or tight_underline) else (0.44 if underlines == 1 else 0.38)
         _draw_text_center(c, temp, cy=int((y_top + y_bot) * 0.58), scale=sc, t=1)
     if underlines == 1:
-        _draw_underlines(c, 1, y_start=y_bot + 12, t=3)
+        y_u = (y_bot + 7) if tight_underline else (y_bot + (9 if t <= 2 else 12))
+        _draw_underlines(c, 1, y_start=y_u, t=t)
     elif underlines == 2:
-        _draw_underlines(c, 2, y_start=y_bot + 11, t=2, step=9)
+        _draw_underlines(c, 2, y_start=y_bot + (8 if t <= 2 else 11), t=2, step=9)
     if cross:
-        _draw_cross(c, 8, 10, 56, 54, t=3)
+        _draw_cross(c, 6, 6, 58, 58, t=t) if t <= 2 else _draw_cross(c, 8, 10, 56, 54, t=t)
     return normalize_icon_patch(c, SIZE)
 
 
-def _make_hand_wash() -> np.ndarray:
+def _make_hand_wash(t: int = 3) -> np.ndarray:
     c = _blank()
-    _draw_tub(c, y_top=22, y_bot=52, t=3)
+    _draw_tub(c, y_top=22, y_bot=52, t=t)
     # Bentuk tangan sederhana masuk ke bak cuci
     cv2.line(c, (26, 8), (26, 36), 255, 2, lineType=cv2.LINE_AA)
     cv2.line(c, (31, 6), (31, 38), 255, 2, lineType=cv2.LINE_AA)
@@ -96,26 +110,37 @@ def _make_hand_wash() -> np.ndarray:
     return normalize_icon_patch(c, SIZE)
 
 
-def _make_bleach(mode: str = "allow") -> np.ndarray:
+def _make_bleach(mode: str = "allow", wide_x: bool = False, t: int = 3) -> np.ndarray:
     c = _blank()
-    tri = np.array([[32, 8], [7, 54], [57, 54]], dtype=np.int32)
-    cv2.polylines(c, [tri], isClosed=True, color=255, thickness=3, lineType=cv2.LINE_AA)
-    if mode == "no":
-        _draw_cross(c, 9, 14, 55, 55, t=3)
-    elif mode == "non_chlorine":
-        cv2.line(c, (24, 53), (38, 28), 255, 2, lineType=cv2.LINE_AA)
-        cv2.line(c, (34, 53), (44, 35), 255, 2, lineType=cv2.LINE_AA)
+    if wide_x and mode == "no":
+        # Varian label garmen bergaris tipis dengan silang X memanjang ke keempat sudut
+        tri = np.array([[32, 16], [13, 49], [51, 49]], dtype=np.int32)
+        cv2.polylines(c, [tri], isClosed=True, color=255, thickness=t, lineType=cv2.LINE_AA)
+        _draw_cross(c, 7, 7, 57, 57, t=t)
+    else:
+        tri = np.array([[32, 8], [7, 54], [57, 54]], dtype=np.int32)
+        cv2.polylines(c, [tri], isClosed=True, color=255, thickness=t, lineType=cv2.LINE_AA)
+        if mode == "no":
+            _draw_cross(c, 9, 14, 55, 55, t=t)
+        elif mode == "non_chlorine":
+            cv2.line(c, (24, 53), (38, 28), 255, 2, lineType=cv2.LINE_AA)
+            cv2.line(c, (34, 53), (44, 35), 255, 2, lineType=cv2.LINE_AA)
     return normalize_icon_patch(c, SIZE)
 
 
-def _make_tumble_dry(dots: int = 0, cross: bool = False) -> np.ndarray:
+def _make_tumble_dry(dots: int = 0, cross: bool = False, wide_x: bool = False, t: int = 3) -> np.ndarray:
     c = _blank()
-    cv2.rectangle(c, (8, 8), (56, 56), 255, 3)
-    cv2.circle(c, (32, 32), 21, 255, 3, lineType=cv2.LINE_AA)
-    if dots > 0:
-        _draw_dots(c, dots, cy=32, r=3)
-    if cross:
-        _draw_cross(c, 6, 6, 58, 58, t=3)
+    if wide_x and cross:
+        cv2.rectangle(c, (12, 12), (52, 52), 255, t)
+        cv2.circle(c, (32, 32), 18, 255, t, lineType=cv2.LINE_AA)
+        _draw_cross(c, 6, 6, 58, 58, t=t)
+    else:
+        cv2.rectangle(c, (8, 8), (56, 56), 255, t)
+        cv2.circle(c, (32, 32), 21, 255, t, lineType=cv2.LINE_AA)
+        if dots > 0:
+            _draw_dots(c, dots, cy=32, r=3 if t >= 3 else 2)
+        if cross:
+            _draw_cross(c, 6, 6, 58, 58, t=t)
     return normalize_icon_patch(c, SIZE)
 
 
@@ -135,36 +160,41 @@ def _make_natural_dry(mode: str) -> np.ndarray:
     return normalize_icon_patch(c, SIZE)
 
 
-def _make_iron(dots: int = 0, cross: bool = False, tall: bool = True) -> np.ndarray:
+def _make_iron(dots: int = 0, cross: bool = False, tall: bool = True, t: int = 3) -> np.ndarray:
     c = _blank()
     if tall:
         # Proporsi setrika ISO 3758 standar pada label garmen (hampir persegi 1:1)
         body = np.array([[7, 55], [56, 55], [52, 26], [20, 26], [12, 39]], dtype=np.int32)
-        cv2.polylines(c, [body], isClosed=True, color=255, thickness=3, lineType=cv2.LINE_AA)
+        cv2.polylines(c, [body], isClosed=True, color=255, thickness=t, lineType=cv2.LINE_AA)
         handle = np.array([[18, 9], [50, 9], [52, 26]], dtype=np.int32)
-        cv2.polylines(c, [handle], isClosed=False, color=255, thickness=3, lineType=cv2.LINE_AA)
+        cv2.polylines(c, [handle], isClosed=False, color=255, thickness=t, lineType=cv2.LINE_AA)
         dot_cy = 41
     else:
         body = np.array([[7, 48], [56, 48], [53, 28], [26, 28], [13, 38]], dtype=np.int32)
-        cv2.polylines(c, [body], isClosed=True, color=255, thickness=3, lineType=cv2.LINE_AA)
+        cv2.polylines(c, [body], isClosed=True, color=255, thickness=t, lineType=cv2.LINE_AA)
         handle = np.array([[22, 16], [50, 16], [53, 28]], dtype=np.int32)
-        cv2.polylines(c, [handle], isClosed=False, color=255, thickness=3, lineType=cv2.LINE_AA)
+        cv2.polylines(c, [handle], isClosed=False, color=255, thickness=t, lineType=cv2.LINE_AA)
         dot_cy = 39
     if dots > 0:
-        _draw_dots(c, dots, cy=dot_cy, r=3)
+        _draw_dots(c, dots, cy=dot_cy, r=3 if t >= 3 else 2)
     if cross:
-        _draw_cross(c, 8, 12, 56, 55, t=3)
+        _draw_cross(c, 8, 12, 56, 55, t=t)
     return normalize_icon_patch(c, SIZE)
 
 
-def _make_dry_clean(letter: str | None = None, cross: bool = False) -> np.ndarray:
+def _make_dry_clean(letter: str | None = None, cross: bool = False, wide_x: bool = False, t: int = 3) -> np.ndarray:
     c = _blank()
-    r = 21 if cross else 23
-    cv2.circle(c, (32, 32), r, 255, 3, lineType=cv2.LINE_AA)
-    if letter:
-        _draw_text_center(c, letter, cy=33, scale=0.65, t=2)
-    if cross:
-        _draw_cross(c, 7, 7, 57, 57, t=3)
+    if wide_x and cross:
+        # Lingkaran kompak di dalam silang X lebar (umum pada label cetak tipis)
+        cv2.circle(c, (32, 32), 15, 255, t, lineType=cv2.LINE_AA)
+        _draw_cross(c, 7, 7, 57, 57, t=t)
+    else:
+        r = 21 if cross else 23
+        cv2.circle(c, (32, 32), r, 255, t, lineType=cv2.LINE_AA)
+        if letter:
+            _draw_text_center(c, letter, cy=33, scale=0.65, t=2)
+        if cross:
+            _draw_cross(c, 7, 7, 57, 57, t=t)
     return normalize_icon_patch(c, SIZE)
 
 
@@ -243,6 +273,43 @@ def _render_by_code(code: str) -> np.ndarray:
     return mapping[code]()
 
 
+VARIANTS: dict[str, np.ndarray] = {}
+
+
+def _build_variants() -> dict[str, np.ndarray]:
+    """Bangun varian proporsi/ketebalan garis agar tahan perbedaan gaya cetak brand."""
+    return {
+        "wash_30__thin": _make_wash("30", 0, False, t=2),
+        "wash_30_delicate__thin": _make_wash("30", 1, False, t=2),
+        "wash_30_delicate__tight": _make_wash("30", 1, False, t=3, tight_underline=True),
+        "wash_30_delicate__thin_tight": _make_wash("30", 1, False, t=2, tight_underline=True),
+        "wash_30_very_delicate__thin": _make_wash("30", 2, False, t=2),
+        "wash_40__thin": _make_wash("40", 0, False, t=2),
+        "wash_40_delicate__thin": _make_wash("40", 1, False, t=2),
+        "wash_40_delicate__tight": _make_wash("40", 1, False, t=3, tight_underline=True),
+        "wash_60__thin": _make_wash("60", 0, False, t=2),
+        "wash_normal__thin": _make_wash(None, 0, False, t=2),
+        "do_not_wash__widex": _make_wash(None, 0, True, t=2),
+        "bleach_allowed__thin": _make_bleach("allow", wide_x=False, t=2),
+        "non_chlorine_bleach__thin": _make_bleach("non_chlorine", wide_x=False, t=2),
+        "no_bleach__widex": _make_bleach("no", wide_x=True, t=2),
+        "tumble_dry_normal__thin": _make_tumble_dry(0, False, t=2),
+        "tumble_dry_low__thin": _make_tumble_dry(1, False, t=2),
+        "tumble_dry_medium__thin": _make_tumble_dry(2, False, t=2),
+        "tumble_dry_high__thin": _make_tumble_dry(3, False, t=2),
+        "do_not_tumble_dry__widex": _make_tumble_dry(0, True, wide_x=True, t=2),
+        "iron__flat": _make_iron(0, False, tall=False, t=2),
+        "cool_iron__flat": _make_iron(1, False, tall=False, t=2),
+        "warm_iron__flat": _make_iron(2, False, tall=False, t=2),
+        "hot_iron__flat": _make_iron(3, False, tall=False, t=2),
+        "no_iron__flat": _make_iron(0, True, tall=False, t=2),
+        "dry_clean__thin": _make_dry_clean(None, False, t=2),
+        "dry_clean_p__thin": _make_dry_clean("P", False, t=2),
+        "dry_clean_f__thin": _make_dry_clean("F", False, t=2),
+        "no_dry_clean__widex": _make_dry_clean(None, True, wide_x=True, t=2),
+    }
+
+
 def build_all(out_dir: Path = OUT_DIR) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     items = []
@@ -254,6 +321,8 @@ def build_all(out_dir: Path = OUT_DIR) -> dict:
         item = dict(entry)
         item["file"] = fname
         items.append(item)
+    for vname, vimg in _build_variants().items():
+        cv2.imwrite(str(out_dir / f"{vname}.png"), vimg)
     payload = {"version": "1.0", "standard": "ISO-3758", "size": SIZE, "symbols": items}
     (out_dir / "catalog.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     return payload

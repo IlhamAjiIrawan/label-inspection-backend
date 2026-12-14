@@ -211,13 +211,21 @@ def run_real_samples() -> None:
     from app import config as _cfg
     from app.ocr.paddle_engine import decode_and_limit, extract_multiscript_paddle
 
-    base = Path(__file__).resolve().parent.parent / "label-inspection-frontend" / "storage" / "app" / "reference" / "20261210"
+    base = Path(__file__).resolve().parent.parent / "label-inspection-frontend" / "storage" / "app" / "reference"
     targets = [
-        ("715", "715/20261210-715-label-ref-auto-20261210-141240-back2.png", 5),
-        ("719", "719/20261210-719-label-ref-auto-20261210-145746-back2.png", 5),
-        ("716", "716/20261210-716-label-ref-auto-20261210-141240-back2.png", 0),
-        ("713", "713/20261210-713-label-ref-auto-20261210-141240-front1.png", 0),
-        ("695", "695/20261210-695-label-ref-auto-20261210-090631-back2.png", 0),
+        ("715", "20261210/715/20261210-715-label-ref-auto-20261210-141240-back2.png", 5),
+        ("719", "20261210/719/20261210-719-label-ref-auto-20261210-145746-back2.png", 5),
+        ("716", "20261210/716/20261210-716-label-ref-auto-20261210-141240-back2.png", 0),
+        ("713", "20261210/713/20261210-713-label-ref-auto-20261210-141240-front1.png", 0),
+        ("695", "20261210/695/20261210-695-label-ref-auto-20261210-090631-back2.png", 0),
+        ("750", "20261214/750/20261214-750-label-ref-auto-20261214-133838-front1.png", 0),
+        ("751", "20261214/751/20261214-751-label-ref-auto-20261214-133838-front1.png", 5),
+        ("752", "20261214/752/20261214-752-label-ref-auto-20261214-133838-back2.png", 0),
+        ("753", "20261214/753/20261214-753-label-ref-auto-20261214-133838-back2.png", 0),
+        ("758", "20261214/758/20261214-758-label-ref-auto-20261214-141610-front1.png", 0),
+        ("759", "20261214/759/20261214-759-label-ref-auto-20261214-141610-front1.png", 5),
+        ("760", "20261214/760/20261214-760-label-ref-auto-20261214-141610-back2.png", 0),
+        ("761", "20261214/761/20261214-761-label-ref-auto-20261214-141610-back2.png", 0),
     ]
     for sid, rel, expected_count in targets:
         fpath = base / rel

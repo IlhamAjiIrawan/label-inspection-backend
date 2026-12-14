@@ -274,14 +274,14 @@ def classify_icon_patch(
 
     feats = _extract_symbol_features(patch_64, inner_text=inner_text)
 
-    # Tahap cepat 32x32 untuk saring ke top-8 kandidat sebelum match 64x64 penuh
+    # Tahap cepat 32x32 untuk saring ke top-16 kandidat (termasuk varian) sebelum match 64x64 penuh
     prelim: list[tuple[float, dict[str, Any]]] = []
     for tmpl in catalog:
         r32 = cv2.matchTemplate(q_blur32_pad, tmpl["blur32"], cv2.TM_CCOEFF_NORMED)
         _, s32, _, _ = cv2.minMaxLoc(r32)
         prelim.append((float(s32), tmpl))
     prelim.sort(key=lambda x: x[0], reverse=True)
-    candidates = [t for _, t in prelim[:10]]
+    candidates = [t for _, t in prelim[:16]]
 
     best_entry: dict[str, Any] | None = None
     best_adj = -1.0

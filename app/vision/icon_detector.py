@@ -348,14 +348,15 @@ def _merge_symbol_components(
                 # Aturan 1: Kontainmen / overlap tinggi (mis. '30' dalam bak cuci, titik dalam setrika)
                 is_contained = (inter / area_b) >= 0.55
 
-                # Aturan 2: Garis bawah delicate di bawah bak cuci
+                # Aturan 2: Garis bawah delicate di bawah bak cuci (toleransi overlap vertikal ringan akibat kemiringan kamera)
                 xo = _x_overlap(a, b)
                 min_w = max(1.0, min(a["w"], b["w"]))
                 v_gap = b["y0"] - a["y1"]
                 is_delicate_bar = (
                     b["w"] / max(b["h"], 1.0) >= 2.2
-                    and b["h"] <= max(14.0, a["h"] * 0.30)
-                    and 0.0 <= v_gap <= max(12.0, a["h"] * 0.42)
+                    and b["h"] <= max(18.0, a["h"] * 0.30)
+                    and -max(6.0, a["h"] * 0.08) <= v_gap <= max(14.0, a["h"] * 0.45)
+                    and b["y1"] > a["y1"] - max(2.0, b["h"] * 0.25)
                     and (xo / min_w) >= 0.50
                     and b["w"] <= a["w"] * 1.30
                 )
@@ -439,15 +440,67 @@ def decode_patch_b64(patch_b64: str) -> np.ndarray | None:
 
 
 def _sort_icons_reading_order(icons: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Kelompokkan per baris horizontal lalu urutkan kiri-ke-kanan."""
+    """Kelompokkan per baris horizontal berdasarkan selisih vertikal berurutan, lalu urutkan kiri-ke-kanan."""
     if not icons:
         return []
     med_h = float(np.median([ic["box"][3] for ic in icons]))
-    row_bin = max(16.0, med_h * 0.65)
-    icons.sort(key=lambda ic: (round((ic["box"][1] + 0.5 * ic["box"][3]) / row_bin), ic["box"][0]))
-    for idx, ic in enumerate(icons):
+    row_tol = max(20.0, med_h * 0.65)
+    by_y = sorted(icons, key=lambda ic: ic["box"][1] + 0.5 * ic["box"][3])
+
+    rows: list[list[dict[str, Any]]] = []
+    cur_row: list[dict[str, Any]] = []
+    row_anchor = 0.0
+    for ic in by_y:
+        cy = ic["box"][1] + 0.5 * ic["box"][3]
+        if cur_row and (cy - row_anchor) > row_tol:
+            rows.append(cur_row)
+            cur_row = [ic]
+            row_anchor = cy
+        else:
+            cur_row.append(ic)
+            row_anchor = sum(x["box"][1] + 0.5 * x["box"][3] for x in cur_row) / float(len(cur_row))
+    if cur_row:
+        rows.append(cur_row)
+
+    ordered: list[dict[str, Any]] = []
+    for row in rows:
+        row.sort(key=lambda ic: ic["box"][0])
+        ordered.extend(row)
+
+    for idx, ic in enumerate(ordered):
         ic["index"] = idx
-    return icons
+    return ordered
+
+
+def _erase_long_horizontal_dividers(masked_ink: np.ndarray, img_w: int) -> np.ndarray:
+    """
+    Hapus garis pemisah horizontal/miring penuh (panjang >= 28% lebar label, sudut <= 8°)
+    sebelum connected-components agar ujung silang simbol (mis. Do Not Dry Clean) yang
+    menyentuh garis pembatas 1-2 px tidak ikut terserap dan terbuang bersama garisnya.
+    """
+    min_len = max(120, int(round(float(img_w) * 0.28)))
+    lines = cv2.HoughLinesP(
+        (masked_ink > 0).astype(np.uint8) * 255,
+        rho=1,
+        theta=np.pi / 180.0,
+        threshold=max(60, int(min_len * 0.45)),
+        minLineLength=min_len,
+        maxLineGap=14,
+    )
+    if lines is None or len(lines) == 0:
+        return masked_ink
+
+    cleaned = masked_ink.copy()
+    for seg in np.asarray(lines).reshape(-1, 4):
+        x1, y1, x2, y2 = [int(v) for v in seg]
+        dx = abs(x2 - x1)
+        dy = abs(y2 - y1)
+        if dx < min_len:
+            continue
+        if (dy / float(max(dx, 1))) > 0.14:
+            continue
+        cv2.line(cleaned, (x1, y1), (x2, y2), 0, thickness=5)
+    return cleaned
 
 
 def detect_icons(
@@ -499,6 +552,11 @@ def detect_icons(
     ref_h = median_text_h if median_text_h > 0 else max(24.0, float(w) * 0.055)
 
     masked_ink, preserved_entries = _apply_smart_text_mask(ink_mask, entries, median_text_h)
+    masked_ink = _erase_long_horizontal_dividers(masked_ink, w)
+    preserved_ids = {id(pe) for pe in preserved_entries}
+    masked_entries = [
+        e for e in entries if id(e) not in preserved_ids and len(e["text"]) >= 3 and e["score"] >= 0.72
+    ]
 
     num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(masked_ink, connectivity=8)
     raw_comps: list[dict[str, Any]] = []
@@ -513,8 +571,13 @@ def detect_icons(
         bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
         area = int(stats[lbl, cv2.CC_STAT_AREA])
 
-        # Buang garis pemisah horizontal penuh sebelum penggabungan
-        if bw >= divider_min_w and bh <= divider_max_h and (bw / max(bh, 1)) >= 7.0:
+        # Buang garis pemisah horizontal/miring penuh sebelum penggabungan (agar tidak menelan garis delicate)
+        est_thickness = float(area) / float(max(bw, 1))
+        est_fill = float(area) / float(max(bw * bh, 1))
+        if bw >= divider_min_w and (
+            (bh <= divider_max_h and (bw / max(bh, 1)) >= 7.0)
+            or (est_thickness <= max(10.0, ref_h * 0.26) and est_fill <= 0.35 and bw >= max(80.0, float(w) * 0.26))
+        ):
             continue
         # Buang garis batas pinggir lipatan atas/bawah
         cy = float(centroids[lbl][1])
@@ -580,10 +643,12 @@ def detect_icons(
         if bbox_area < area_thresh:
             continue
         aspect = float(bw) / float(max(bh, 1))
-        # Tolak sisa garis tipis atau baris teks lebar yang gagal ter-mask
-        if aspect > 4.2 or aspect < 0.35:
+        # Tolak bingkai lebar (mis. kotak alamat), sisa garis tipis, atau fragmen teks memanjang
+        if aspect > 2.25 or aspect < 0.40:
             continue
-        if aspect > 2.2 and bh < max(24, int(round(ref_h * 0.60))):
+        if bw > float(w) * 0.36:
+            continue
+        if median_text_h > 0.0 and bh < median_text_h * 0.88 and bw < median_text_h * 1.45:
             continue
 
         crop_ink = masked_ink[y0:y1, x0:x1]
@@ -592,6 +657,14 @@ def detect_icons(
             continue
         ink_ratio = float(ink_px) / float(max(bbox_area, 1))
         if ink_ratio < 0.06:
+            continue
+
+        # Tolak bingkai kosong yang membungkus baris teks OCR nyata (mis. kotak alamat/brand)
+        if ink_ratio < 0.26 and any(
+            (x0 + 4) <= 0.5 * (me["x0"] + me["x1"]) <= (x1 - 4)
+            and (y0 + 4) <= 0.5 * (me["y0"] + me["y1"]) <= (y1 - 4)
+            for me in masked_entries
+        ):
             continue
 
         # Cari teks angka OCR yang berada di dalam ikon ini (mis. "30")
@@ -624,6 +697,17 @@ def detect_icons(
         if include_patches:
             item["patch"] = patch
         icons.append(item)
+
+    # Buang fragmen noise terisolasi yang jauh lebih kecil dari konsensus ukuran deretan ikon
+    if len(icons) >= 3:
+        med_max_dim = float(np.median([max(ic["box"][2], ic["box"][3]) for ic in icons]))
+        med_box_area = float(np.median([ic["box"][2] * ic["box"][3] for ic in icons]))
+        icons = [
+            ic
+            for ic in icons
+            if max(ic["box"][2], ic["box"][3]) >= med_max_dim * 0.48
+            and (ic["box"][2] * ic["box"][3]) >= med_box_area * 0.22
+        ]
 
     icons = _sort_icons_reading_order(icons)
     return {

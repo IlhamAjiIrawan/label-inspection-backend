@@ -218,6 +218,30 @@ def is_noise_or_cut_line(text: str) -> bool:
     return False
 
 
+def _is_confirmed_cut_line(text: str, box: Any = None, score: float = 1.0) -> bool:
+    """
+    Bedakan garis potong gunting nyata (`- - - -`, `---x--`) dari halusinasi 1-2 tanda baca
+    Pass-1 Latin (mis. `'-'` pada baris Arab `بلد المنشأ : اندونسيا` di kotak teks biasa).
+    """
+    t = (text or "").strip()
+    if not t or not _CUT_LINE_RE.match(t):
+        return False
+    compact = "".join(t.split())
+    if len(compact) >= 3:
+        return True
+    if score < 0.85 and box is not None:
+        try:
+            pts = np.asarray(box, dtype=np.float32)
+            if pts.ndim == 2 and pts.shape[0] >= 3 and pts.shape[1] >= 2:
+                bw = float(pts[:, 0].max() - pts[:, 0].min())
+                bh = float(pts[:, 1].max() - pts[:, 1].min())
+                if bw >= 60.0 and bh >= 20.0 and (bw / max(bh, 1.0)) < 9.0:
+                    return False
+        except Exception:
+            pass
+    return True
+
+
 def infer_header_tag(text: str) -> tuple[Optional[str], str]:
     """
     Ambil kode bahasa/negara pembuka baris (jika ada) dan sisa teksnya.
@@ -230,7 +254,7 @@ def infer_header_tag(text: str) -> tuple[Optional[str], str]:
     t = (text or "").strip()
     if not t:
         return None, ""
-    if _CUT_LINE_RE.match(t) or _PAGE_LINE_RE.match(t):
+    if _PAGE_LINE_RE.match(t) or (_CUT_LINE_RE.match(t) and len("".join(t.split())) >= 3):
         return "__RESET__", ""
 
     m = _HEADER_COLON_RE.match(t)
@@ -329,13 +353,17 @@ def looks_non_latin_suspect(
                 return False
         return False
 
-    if _CUT_LINE_RE.match(t) or _PAGE_LINE_RE.match(t):
+    if _PAGE_LINE_RE.match(t) or _is_confirmed_cut_line(t, box=box, score=score):
         return False
     low = t.lower()
     if "rn#" in low or "ca#" in low:
         return False
 
     c = count_script_chars(t)
+    # Jika Pass-1 Latin hanya membaca 1-2 tanda baca ber-skor rendah pada kotak teks normal
+    # (mis. '-' pada baris Arab), wajib masuk fallback non-Latin.
+    if _CUT_LINE_RE.match(t) and not _is_confirmed_cut_line(t, box=box, score=score):
+        return True
     # Baris komposisi/persentase di kotak lebar ("87%  13%", "100%  :", "10%") sering kehilangan
     # kata Sirilik/Arab di Pass-1 Latin; periksa lebar box SEBELUM filter noise huruf==0.
     if _is_wide_sparse_box(t, box, c):
