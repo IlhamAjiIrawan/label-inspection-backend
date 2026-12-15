@@ -128,12 +128,24 @@ def _make_bleach(mode: str = "allow", wide_x: bool = False, t: int = 3) -> np.nd
     return normalize_icon_patch(c, SIZE)
 
 
-def _make_tumble_dry(dots: int = 0, cross: bool = False, wide_x: bool = False, t: int = 3) -> np.ndarray:
+def _make_tumble_dry(
+    dots: int = 0,
+    cross: bool = False,
+    wide_x: bool = False,
+    t: int = 3,
+    inset: bool = False,
+) -> np.ndarray:
     c = _blank()
     if wide_x and cross:
         cv2.rectangle(c, (12, 12), (52, 52), 255, t)
         cv2.circle(c, (32, 32), 18, 255, t, lineType=cv2.LINE_AA)
         _draw_cross(c, 6, 6, 58, 58, t=t)
+    elif inset and not cross:
+        # Gaya Adidas/Euro: bingkai persegi tipis dengan lingkaran lebih kompak + jeda jelas
+        cv2.rectangle(c, (8, 8), (56, 56), 255, 2)
+        cv2.circle(c, (32, 32), 18, 255, 3, lineType=cv2.LINE_AA)
+        if dots > 0:
+            _draw_dots(c, dots, cy=32, r=4 if dots == 1 else 3)
     else:
         cv2.rectangle(c, (8, 8), (56, 56), 255, t)
         cv2.circle(c, (32, 32), 21, 255, t, lineType=cv2.LINE_AA)
@@ -297,6 +309,10 @@ def _build_variants() -> dict[str, np.ndarray]:
         "tumble_dry_low__thin": _make_tumble_dry(1, False, t=2),
         "tumble_dry_medium__thin": _make_tumble_dry(2, False, t=2),
         "tumble_dry_high__thin": _make_tumble_dry(3, False, t=2),
+        "tumble_dry_normal__inset": _make_tumble_dry(0, False, inset=True),
+        "tumble_dry_low__inset": _make_tumble_dry(1, False, inset=True),
+        "tumble_dry_medium__inset": _make_tumble_dry(2, False, inset=True),
+        "tumble_dry_high__inset": _make_tumble_dry(3, False, inset=True),
         "do_not_tumble_dry__widex": _make_tumble_dry(0, True, wide_x=True, t=2),
         "iron__flat": _make_iron(0, False, tall=False, t=2),
         "cool_iron__flat": _make_iron(1, False, tall=False, t=2),

@@ -247,10 +247,18 @@ def test_mitigation_k1_k4_consistency():
     best_txt, _, best_sk = select_best_fallback_candidate("IT:", 0.78, [("πT:", 0.85, "el")])
     assert best_sk == "latin" and best_txt == "IT:"
 
-    # K3: "Fl:" skor 0.797 dikenali sebagai FI (Latin) sehingga tidak masuk fallback, dan "—X" terdeteksi cut-line
+    # K3: "Fl:" skor 0.797 dikenali sebagai FI (Latin) sehingga tidak masuk fallback, dan "—X"/"—Y"/"–Y-" terdeteksi cut-line
     assert looks_non_latin_suspect("Fl:", 0.797, _box(20, 100, 42, 30), score_min=0.82) is False
     assert _CUT_LINE_RE.match("—X") is not None
     assert _CUT_LINE_RE.match("_ ____×") is not None
+    assert _CUT_LINE_RE.match("—Y") is not None
+    assert _CUT_LINE_RE.match("–Y-") is not None
+    assert _CUT_LINE_RE.match("Y") is None  # huruf tunggal 'Y' hanya dibuang bila di pita tepi gunting
+    from app.ocr.script_router import is_edge_scissors_artifact
+    assert is_edge_scissors_artifact("Y", _box(600, 40, 30, 35), 1500) is True
+    assert is_edge_scissors_artifact("Y", _box(600, 1440, 30, 35), 1500) is True
+    assert is_edge_scissors_artifact("L", _box(600, 1440, 30, 35), 1500) is False
+    assert is_edge_scissors_artifact("Y", _box(600, 750, 30, 35), 1500) is False
 
     # K4: deduplikasi % + pengenalan angka Arab-Timur
     assert _merge_arabic_missing_percents("100% 100%", "بوليستر المعاد تدويره") == "100% بوليستر المعاد تدويره"

@@ -373,7 +373,7 @@ _MS_REC_LANG_MAP = {
 }
 
 
-def _build_multiscript_base_engine(key: str):
+def _build_multiscript_base_engine(key: str, force_cpu: bool = False):
     """Bangun engine Det + Rec basis untuk mode multi-aksara."""
     from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
 
@@ -382,7 +382,7 @@ def _build_multiscript_base_engine(key: str):
         "Global.use_det": True,
         "Global.use_rec": True,
     }
-    _apply_common_onnx_params(params, ort_info=ort_info)
+    _apply_common_onnx_params(params, ort_info=ort_info, force_cpu=force_cpu)
     if key == "en":
         params["Rec.ocr_version"] = OCRVersion[_VERSION_MAP.get((RAPIDOCR_REC_VERSION or "").upper(), "PPOCRV6")]
         params["Rec.model_type"] = ModelType.SMALL
@@ -395,7 +395,7 @@ def _build_multiscript_base_engine(key: str):
 
     eng, active_backend, mode_label = _instantiate_rapidocr_safe(
         params,
-        ort_info=ort_info,
+        ort_info={"cpu": True, "active_backend": "cpu", "rapidocr_gpu_mode": "hybrid"} if force_cpu else ort_info,
         load_det=True,
         load_rec=True,
         rec_force_cpu_in_hybrid=True,
@@ -423,6 +423,27 @@ def _get_tls_multiscript_base(base_lang: str = "latin"):
             if key not in _tls.ms_base_engines:
                 _tls.ms_base_engines[key] = _build_multiscript_base_engine(key)
     return _tls.ms_base_engines[key]
+
+
+def _get_tls_multiscript_base_cpu(base_lang: str = "latin"):
+    """Ambil/muat engine Det + Rec basis khusus CPU (fallback saat GPU OOM)."""
+    key = (base_lang or "latin").strip().lower()
+    if not hasattr(_tls, "ms_base_cpu_engines"):
+        _tls.ms_base_cpu_engines = {}
+    if key not in _tls.ms_base_cpu_engines:
+        with _engine_lock:
+            if key not in _tls.ms_base_cpu_engines:
+                _tls.ms_base_cpu_engines[key] = _build_multiscript_base_engine(key, force_cpu=True)
+    return _tls.ms_base_cpu_engines[key]
+
+
+def _is_ort_runtime_error(err: Exception) -> bool:
+    """True bila exception adalah error runtime/VRAM ONNX Runtime (bukan sekadar kosong)."""
+    msg = f"{type(err).__name__}: {err}"
+    return any(
+        tok in msg
+        for tok in ("BFCArena", "AllocateRaw", "Available memory", "ONNXRuntimeError", "RuntimeException", "CUDA", "Dml")
+    )
 
 
 def _build_rec_only_engine(key: str, enum_name: str):
@@ -863,7 +884,7 @@ def extract_from_bytes(
     t0 = time.perf_counter()
     max_side = int(getattr(_cfg, "OCR_MAX_SIDE_PX", 0) or 0)
     small_up = float(getattr(_cfg, "OCR_SMALL_IMG_UPSCALE", 1.5) or 1.0)
-    small_min = int(getattr(_cfg, "OCR_SMALL_IMG_MIN_SIDE", 900) or 0)
+    small_min = int(getattr(_cfg, "OCR_SMALL_IMG_MIN_SIDE", 800) or 0)
     img, scale = decode_and_limit(
         image_bytes,
         max_side,
@@ -1001,6 +1022,7 @@ def extract_multiscript_from_bytes(
     from app.ocr.script_router import (
         _CUT_LINE_RE,
         detect_scripts_in_text,
+        is_edge_scissors_artifact,
         plan_multiscript_routes,
         plan_post_fallback_propagation,
         reorder_left_margin_headers,
@@ -1012,7 +1034,7 @@ def extract_multiscript_from_bytes(
     t0 = time.perf_counter()
     max_side = int(getattr(_cfg, "OCR_MAX_SIDE_PX", 0) or 0)
     small_up = float(getattr(_cfg, "OCR_SMALL_IMG_UPSCALE", 1.5) or 1.0)
-    small_min = int(getattr(_cfg, "OCR_SMALL_IMG_MIN_SIDE", 900) or 0)
+    small_min = int(getattr(_cfg, "OCR_SMALL_IMG_MIN_SIDE", 800) or 0)
     img, scale = decode_and_limit(
         image_bytes,
         max_side,
@@ -1045,36 +1067,53 @@ def extract_multiscript_from_bytes(
             prep_img, op_record = det_eng.preprocess_img(ori_img)
             crops, det_res = det_eng.detect_and_crop(prep_img, op_record)
         except Exception as e:
-            t_det = time.perf_counter() - t1
-            logger.debug(f"[OCR MULTISCRIPT] Tidak ada box terdeteksi: {e}")
-            t_icon0 = time.perf_counter()
-            icon_summary: dict = {"icon_count": 0, "icons": [], "icon_boxes": [], "labels": [], "formatted_text": "[]"}
-            if getattr(_cfg, "ICON_DETECT_ENABLED", True):
+            if _is_ort_runtime_error(e):
+                logger.warning(f"[OCR MULTISCRIPT] Det GPU runtime/VRAM error, mencoba fallback CPU: {e}")
                 try:
-                    from app.vision.icon_classifier import detect_and_classify_icons
+                    cpu_eng = _get_tls_multiscript_base_cpu(base_lang)
+                    cpu_eng.update_params(
+                        box_thresh=RAPIDOCR_BOX_THRESH,
+                        text_score=RAPIDOCR_TEXT_SCORE,
+                        unclip_ratio=RAPIDOCR_UNCLIP_RATIO,
+                    )
+                    ori_img = cpu_eng.load_img(img)
+                    prep_img, op_record = cpu_eng.preprocess_img(ori_img)
+                    crops, det_res = cpu_eng.detect_and_crop(prep_img, op_record)
+                    det_eng = cpu_eng
+                    e = None
+                except Exception as cpu_err:
+                    e = cpu_err
+            if e is not None:
+                t_det = time.perf_counter() - t1
+                logger.debug(f"[OCR MULTISCRIPT] Tidak ada box terdeteksi: {e}")
+                t_icon0 = time.perf_counter()
+                icon_summary: dict = {"icon_count": 0, "icons": [], "icon_boxes": [], "labels": [], "formatted_text": "[]"}
+                if getattr(_cfg, "ICON_DETECT_ENABLED", True):
+                    try:
+                        from app.vision.icon_classifier import detect_and_classify_icons
 
-                    icon_summary = detect_and_classify_icons(img, ocr_rows=[])
-                except Exception as ie:
-                    logger.warning(f"Icon detection gagal (diabaikan): {ie}")
-            t_icon = time.perf_counter() - t_icon0
-            return {
-                "boxes": [],
-                "lines_raw": [],
-                "bold_lines": [],
-                "icon_summary": icon_summary,
-                "image_scale": round(float(scale), 4),
-                "scripts_used": [base_lang],
-                "timings": {
-                    "decode_s": round(t_decode, 4),
-                    "det_s": round(t_det, 4),
-                    "cls_s": 0.0,
-                    "rec_s": 0.0,
-                    "route_s": 0.0,
-                    "bold_s": 0.0,
-                    "icon_s": round(t_icon, 4),
-                    "infer_s": round(t_det, 4),
-                },
-            }
+                        icon_summary = detect_and_classify_icons(img, ocr_rows=[])
+                    except Exception as ie:
+                        logger.warning(f"Icon detection gagal (diabaikan): {ie}")
+                t_icon = time.perf_counter() - t_icon0
+                return {
+                    "boxes": [],
+                    "lines_raw": [],
+                    "bold_lines": [],
+                    "icon_summary": icon_summary,
+                    "image_scale": round(float(scale), 4),
+                    "scripts_used": [base_lang],
+                    "timings": {
+                        "decode_s": round(t_decode, 4),
+                        "det_s": round(t_det, 4),
+                        "cls_s": 0.0,
+                        "rec_s": 0.0,
+                        "route_s": 0.0,
+                        "bold_s": 0.0,
+                        "icon_s": round(t_icon, 4),
+                        "infer_s": round(t_det, 4),
+                    },
+                }
         t_det = time.perf_counter() - t1
 
         t_cls0 = time.perf_counter()
@@ -1150,11 +1189,15 @@ def extract_multiscript_from_bytes(
             for skey, sec_rows in section_buckets.items():
                 _run_section_batch(sec_rows, skey)
 
-            # Jalankan selective fallback hanya untuk baris tak ber-header yang mencurigakan
+            # Jalankan selective fallback hanya untuk baris tak ber-header yang mencurigakan.
+            # Soft-priority script_hints: coba aksara dari reference_text lebih dulu (cepat),
+            # lalu jika masih ada baris yang belum terselesaikan (skor < score_min / kosong),
+            # coba aksara tersisa agar kegagalan baca di Reference tidak membutakan Check Label.
             if fallback_rows:
                 cands_by_idx: dict[int, list[tuple[str, float, str]]] = {r["idx"]: [] for r in fallback_rows}
                 raw_fb_crops = [r["crop"] for r in fallback_rows]
                 fb_scripts = [s for s in fallback_langs if (hints is None or s in hints)]
+                extra_fb_scripts = [s for s in fallback_langs if s not in fb_scripts]
                 for skey in fb_scripts:
                     rec_mod = _get_tls_rec_only(skey)
                     if rec_mod is None:
@@ -1170,7 +1213,8 @@ def extract_multiscript_from_bytes(
 
                 fb_idxs = {r["idx"] for r in fallback_rows}
                 pos_by_idx = {r["idx"]: pos for pos, r in enumerate(rows)}
-                for r in fallback_rows:
+
+                def _resolve_fb_row(r: dict) -> tuple[str, float, str]:
                     pos = pos_by_idx.get(r["idx"], -1)
                     neighbor_sc = None
                     for npos in (pos - 1, pos + 1):
@@ -1179,12 +1223,40 @@ def extract_multiscript_from_bytes(
                             if n_sk and n_sk != base_lang:
                                 neighbor_sc = n_sk
                                 break
-                    best_txt, best_sc, best_sk = select_best_fallback_candidate(
+                    return select_best_fallback_candidate(
                         r["text"],
                         r["score"],
                         cands_by_idx[r["idx"]],
                         neighbor_script=neighbor_sc,
                     )
+
+                unresolved_rows: list[dict] = []
+                prelim_resolved: dict[int, tuple[str, float, str]] = {}
+                for r in fallback_rows:
+                    res_t = _resolve_fb_row(r)
+                    prelim_resolved[r["idx"]] = res_t
+                    if extra_fb_scripts and (not res_t[0] or res_t[1] < score_min):
+                        unresolved_rows.append(r)
+
+                if unresolved_rows and extra_fb_scripts:
+                    unres_crops = [r["crop"] for r in unresolved_rows]
+                    for skey in extra_fb_scripts:
+                        rec_mod = _get_tls_rec_only(skey)
+                        if rec_mod is None:
+                            continue
+                        scripts_used.add(skey)
+                        fb_crops = _prepare_rec_crops(unres_crops, skey, arabic_upscale)
+                        out = rec_mod(TextRecInput(img=fb_crops))
+                        for r, nt, ns in zip(unresolved_rows, out.txts, out.scores):
+                            nt_s = str(nt or "").strip()
+                            ns_f = float(ns or 0.0)
+                            if nt_s:
+                                cands_by_idx[r["idx"]].append((nt_s, ns_f, skey))
+                    for r in unresolved_rows:
+                        prelim_resolved[r["idx"]] = _resolve_fb_row(r)
+
+                for r in fallback_rows:
+                    best_txt, best_sc, best_sk = prelim_resolved[r["idx"]]
                     if best_sk == "arabic":
                         best_txt = _merge_arabic_missing_percents(r["text"], best_txt)
                     r["text"] = best_txt
@@ -1204,11 +1276,12 @@ def extract_multiscript_from_bytes(
 
         t_route = time.perf_counter() - t_route0
 
-    # Filter panjang minimal, garis potong gunting (K3), & skor akhir
+    # Filter panjang minimal, garis potong gunting (K3 + artefak gunting tepi), & skor akhir
     final_rows = [
         r for r in rows
         if len(r["text"]) >= OCR_MIN_TEXT_LEN
         and not _CUT_LINE_RE.match(r["text"])
+        and not is_edge_scissors_artifact(r["text"], r.get("box"), ori_h)
         and not (len(r["text"]) == 1 and not r["text"].isalnum() and r["score"] < 0.75)
         and (r["score"] >= RAPIDOCR_TEXT_SCORE or r["script"] != base_lang)
     ]

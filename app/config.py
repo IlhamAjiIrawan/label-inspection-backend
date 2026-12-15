@@ -166,7 +166,7 @@ OCR_WARMUP = os.getenv("OCR_WARMUP", "true").lower() == "true"
 OCR_MAX_SIDE_PX = int(os.getenv("OCR_MAX_SIDE_PX", "2400"))
 OCR_DET_LIMIT_SIDE = int(os.getenv("OCR_DET_LIMIT_SIDE", "1920"))
 OCR_SMALL_IMG_UPSCALE = max(1.0, float(os.getenv("OCR_SMALL_IMG_UPSCALE", "1.5") or 1.5))
-OCR_SMALL_IMG_MIN_SIDE = max(0, int(os.getenv("OCR_SMALL_IMG_MIN_SIDE", "900") or 900))
+OCR_SMALL_IMG_MIN_SIDE = max(0, int(os.getenv("OCR_SMALL_IMG_MIN_SIDE", "800") or 800))
 OCR_LONGPOLL_MAX_SECONDS = float(os.getenv("OCR_LONGPOLL_MAX_SECONDS", "10"))
 CALLBACK_WORKERS = int(os.getenv("CALLBACK_WORKERS", "2"))
 OCR_WORKERS = max(1, int(os.getenv("OCR_WORKERS", "2")))

@@ -130,7 +130,10 @@ _HEADER_COLON_RE = re.compile(
 # Header Arab RTL ketika Pass-1 Latin membaca titik dua di kiri (":AR", "as :AR")
 _RTL_ARABIC_HEADER_END_RE = re.compile(r"(?:^|\s)[:.]\s*(AR|АР|АR)\s*$", re.IGNORECASE)
 _RTL_ARABIC_HEADER_START_RE = re.compile(r"^\s*[:.]\s*(AR|АР|АR)(?:\s+(.*))?$", re.IGNORECASE)
-_CUT_LINE_RE = re.compile(r"^[\s\-xX×*>_=.|/\\\u2013\u2014\u2212]+$")
+_CUT_LINE_RE = re.compile(
+    r"^(?:[\s\-xX×*>_=.|/\\\u2013\u2014\u2212\u2700-\u2704]+|(?=.*[\-\u2013\u2014\u2212_])[\s\-xXyY×*>_=.|/\\\u2013\u2014\u2212\u2700-\u2704]+)$"
+)
+_SCISSORS_SOLO_RE = re.compile(r"^[yY\u2700-\u2704]$")
 _PAGE_LINE_RE = re.compile(r"^\s*page\s*\d+\s*/\s*\d+\s*$", re.IGNORECASE)
 _PURE_NUM_META_RE = re.compile(r"^\s*(?:RN#|CA#|\d+(?:[.,/]\d+)?%?)\b", re.IGNORECASE)
 
@@ -216,6 +219,25 @@ def is_noise_or_cut_line(text: str) -> bool:
     if total_alpha <= 1 and len(t) <= 4:
         return True
     return False
+
+
+def is_edge_scissors_artifact(text: str, box: Any, img_h: int) -> bool:
+    """
+    True bila token tunggal hasil OCR (`'Y'`, `'y'`, `'✂'`) berada di pita tepi atas/bawah
+    garis potong (`y <= 18%` atau `y >= 82%` tinggi gambar) sehingga aman disaring sebagai artefak gunting.
+    """
+    t = (text or "").strip()
+    if not _SCISSORS_SOLO_RE.match(t):
+        return False
+    if box is None or img_h <= 0:
+        return False
+    try:
+        pts = np.asarray(box, dtype=np.float32)
+        cy = float(0.5 * (pts[:, 1].min() + pts[:, 1].max()))
+        rel_y = cy / float(img_h)
+        return rel_y <= 0.18 or rel_y >= 0.82
+    except Exception:
+        return False
 
 
 def _is_confirmed_cut_line(text: str, box: Any = None, score: float = 1.0) -> bool:
