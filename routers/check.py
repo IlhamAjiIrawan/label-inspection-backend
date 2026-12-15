@@ -20,7 +20,8 @@ Spec lengkap: plans/PLAN_CHECK_5_IMAGES_FASTAPI_EXTERNAL_SERVICE.md
 
 from fastapi import APIRouter, UploadFile, File, Form, Header, Request, BackgroundTasks, Query
 from fastapi.responses import JSONResponse
-from typing import List, Optional
+from pydantic import BaseModel, Field
+from typing import Any, Dict, List, Optional
 import concurrent.futures
 import os
 import re
@@ -2103,6 +2104,79 @@ async def get_compare_result(batch_code: str, request: Request, x_api_key: Optio
         return JSONResponse(status_code=500, content={"success": False, "message": str(e), "error": "internal_error"})
 
 
+class MatchReferenceCandidate(BaseModel):
+    set_key: str = Field(..., min_length=1, max_length=64)
+    name: Optional[str] = None
+    sheet_count: int = 1
+    match_keywords: Optional[str] = None
+    slots: Dict[str, Any] = Field(default_factory=dict)
+    icons: Optional[Dict[str, Any]] = None
+
+
+class MatchReferenceRequest(BaseModel):
+    slot_texts: Dict[str, Any] = Field(default_factory=dict)
+    slot_icons: Optional[Dict[str, Any]] = None
+    candidates: List[MatchReferenceCandidate] = Field(default_factory=list)
+    min_score: Optional[float] = Field(None, ge=0.0, le=1.0)
+    min_margin: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+@router.post("/match-reference")
+async def match_reference_endpoint(
+    payload: MatchReferenceRequest,
+    request: Request,
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    x_api_key_lower: Optional[str] = Header(None, alias="x-api-key"),
+):
+    effective_key = x_api_key or x_api_key_lower or request.headers.get("X-API-Key") or request.headers.get("x-api-key")
+    if not _validate_api_key(effective_key):
+        return JSONResponse(
+            status_code=401,
+            content={"success": False, "message": "Invalid or missing X-API-Key", "error": "unauthorized"},
+        )
+
+    try:
+        from app.config import AUTO_MATCH_MAX_CANDIDATES
+        max_cands = int(AUTO_MATCH_MAX_CANDIDATES)
+    except Exception:
+        max_cands = 15
+
+    if len(payload.candidates) > max_cands:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "message": f"Maksimal {max_cands} kandidat reference per permintaan.",
+                "error": "too_many_candidates",
+            },
+        )
+
+    try:
+        from app.compare_text.ref_matcher import match_reference_candidates
+
+        cands_dicts = [
+            c.model_dump() if hasattr(c, "model_dump") else c.dict()
+            for c in payload.candidates
+        ]
+        result = match_reference_candidates(
+            slot_texts=payload.slot_texts,
+            candidates=cands_dicts,
+            slot_icons=payload.slot_icons,
+            min_score=payload.min_score,
+            min_margin=payload.min_margin,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={"success": True, **result},
+        )
+    except Exception as e:
+        logger.error(f"[CHECK MATCH-REF] failed: {e}", exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "message": str(e), "error": "internal_error"},
+        )
+
+
 # --- ENDPOINT: POST /api/check/process (alias /ocr/process for backward compat) ---
 @router.post("/ocr/process")
 @router.post("/process")
@@ -2554,6 +2628,79 @@ async def get_check_ocr_slot(batch_code: str, slot_number: int, request: Request
         return JSONResponse(status_code=500, content={"success": False, "message": str(e), "error": "internal_error"})
 
 
+class MatchReferenceCandidate(BaseModel):
+    set_key: str = Field(..., min_length=1, max_length=64)
+    name: Optional[str] = None
+    sheet_count: int = 1
+    match_keywords: Optional[str] = None
+    slots: Dict[str, Any] = Field(default_factory=dict)
+    icons: Optional[Dict[str, Any]] = None
+
+
+class MatchReferenceRequest(BaseModel):
+    slot_texts: Dict[str, Any] = Field(default_factory=dict)
+    slot_icons: Optional[Dict[str, Any]] = None
+    candidates: List[MatchReferenceCandidate] = Field(default_factory=list)
+    min_score: Optional[float] = Field(None, ge=0.0, le=1.0)
+    min_margin: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+@router.post("/match-reference")
+async def match_reference_endpoint(
+    payload: MatchReferenceRequest,
+    request: Request,
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    x_api_key_lower: Optional[str] = Header(None, alias="x-api-key"),
+):
+    effective_key = x_api_key or x_api_key_lower or request.headers.get("X-API-Key") or request.headers.get("x-api-key")
+    if not _validate_api_key(effective_key):
+        return JSONResponse(
+            status_code=401,
+            content={"success": False, "message": "Invalid or missing X-API-Key", "error": "unauthorized"},
+        )
+
+    try:
+        from app.config import AUTO_MATCH_MAX_CANDIDATES
+        max_cands = int(AUTO_MATCH_MAX_CANDIDATES)
+    except Exception:
+        max_cands = 15
+
+    if len(payload.candidates) > max_cands:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "message": f"Maksimal {max_cands} kandidat reference per permintaan.",
+                "error": "too_many_candidates",
+            },
+        )
+
+    try:
+        from app.compare_text.ref_matcher import match_reference_candidates
+
+        cands_dicts = [
+            c.model_dump() if hasattr(c, "model_dump") else c.dict()
+            for c in payload.candidates
+        ]
+        result = match_reference_candidates(
+            slot_texts=payload.slot_texts,
+            candidates=cands_dicts,
+            slot_icons=payload.slot_icons,
+            min_score=payload.min_score,
+            min_margin=payload.min_margin,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={"success": True, **result},
+        )
+    except Exception as e:
+        logger.error(f"[CHECK MATCH-REF] failed: {e}", exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "message": str(e), "error": "internal_error"},
+        )
+
+
 # --- ENDPOINT: GET /api/check/latest (helper untuk debug retain 1) ---
 @router.get("/latest")
 async def get_latest_batch(request: Request, x_api_key: Optional[str] = Header(None, alias="X-API-Key")):
@@ -2592,6 +2739,79 @@ async def get_latest_batch(request: Request, x_api_key: Optional[str] = Header(N
         )
     except Exception as e:
         return JSONResponse(status_code=500, content={"success": False, "message": str(e), "error": "internal_error"})
+
+
+class MatchReferenceCandidate(BaseModel):
+    set_key: str = Field(..., min_length=1, max_length=64)
+    name: Optional[str] = None
+    sheet_count: int = 1
+    match_keywords: Optional[str] = None
+    slots: Dict[str, Any] = Field(default_factory=dict)
+    icons: Optional[Dict[str, Any]] = None
+
+
+class MatchReferenceRequest(BaseModel):
+    slot_texts: Dict[str, Any] = Field(default_factory=dict)
+    slot_icons: Optional[Dict[str, Any]] = None
+    candidates: List[MatchReferenceCandidate] = Field(default_factory=list)
+    min_score: Optional[float] = Field(None, ge=0.0, le=1.0)
+    min_margin: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+@router.post("/match-reference")
+async def match_reference_endpoint(
+    payload: MatchReferenceRequest,
+    request: Request,
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    x_api_key_lower: Optional[str] = Header(None, alias="x-api-key"),
+):
+    effective_key = x_api_key or x_api_key_lower or request.headers.get("X-API-Key") or request.headers.get("x-api-key")
+    if not _validate_api_key(effective_key):
+        return JSONResponse(
+            status_code=401,
+            content={"success": False, "message": "Invalid or missing X-API-Key", "error": "unauthorized"},
+        )
+
+    try:
+        from app.config import AUTO_MATCH_MAX_CANDIDATES
+        max_cands = int(AUTO_MATCH_MAX_CANDIDATES)
+    except Exception:
+        max_cands = 15
+
+    if len(payload.candidates) > max_cands:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "message": f"Maksimal {max_cands} kandidat reference per permintaan.",
+                "error": "too_many_candidates",
+            },
+        )
+
+    try:
+        from app.compare_text.ref_matcher import match_reference_candidates
+
+        cands_dicts = [
+            c.model_dump() if hasattr(c, "model_dump") else c.dict()
+            for c in payload.candidates
+        ]
+        result = match_reference_candidates(
+            slot_texts=payload.slot_texts,
+            candidates=cands_dicts,
+            slot_icons=payload.slot_icons,
+            min_score=payload.min_score,
+            min_margin=payload.min_margin,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={"success": True, **result},
+        )
+    except Exception as e:
+        logger.error(f"[CHECK MATCH-REF] failed: {e}", exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "message": str(e), "error": "internal_error"},
+        )
 
 
 # --- ENDPOINT: DELETE /api/check/cleanup (Retensi & Pembersihan Batch FastAPI) ---
@@ -2707,3 +2927,76 @@ async def cleanup_check_uploads(
     except Exception as e:
         logger.error(f"[CHECK CLEANUP] endpoint failed: {e}", exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "message": str(e), "error": "internal_error"})
+
+
+class MatchReferenceCandidate(BaseModel):
+    set_key: str = Field(..., min_length=1, max_length=64)
+    name: Optional[str] = None
+    sheet_count: int = 1
+    match_keywords: Optional[str] = None
+    slots: Dict[str, Any] = Field(default_factory=dict)
+    icons: Optional[Dict[str, Any]] = None
+
+
+class MatchReferenceRequest(BaseModel):
+    slot_texts: Dict[str, Any] = Field(default_factory=dict)
+    slot_icons: Optional[Dict[str, Any]] = None
+    candidates: List[MatchReferenceCandidate] = Field(default_factory=list)
+    min_score: Optional[float] = Field(None, ge=0.0, le=1.0)
+    min_margin: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+@router.post("/match-reference")
+async def match_reference_endpoint(
+    payload: MatchReferenceRequest,
+    request: Request,
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    x_api_key_lower: Optional[str] = Header(None, alias="x-api-key"),
+):
+    effective_key = x_api_key or x_api_key_lower or request.headers.get("X-API-Key") or request.headers.get("x-api-key")
+    if not _validate_api_key(effective_key):
+        return JSONResponse(
+            status_code=401,
+            content={"success": False, "message": "Invalid or missing X-API-Key", "error": "unauthorized"},
+        )
+
+    try:
+        from app.config import AUTO_MATCH_MAX_CANDIDATES
+        max_cands = int(AUTO_MATCH_MAX_CANDIDATES)
+    except Exception:
+        max_cands = 15
+
+    if len(payload.candidates) > max_cands:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "message": f"Maksimal {max_cands} kandidat reference per permintaan.",
+                "error": "too_many_candidates",
+            },
+        )
+
+    try:
+        from app.compare_text.ref_matcher import match_reference_candidates
+
+        cands_dicts = [
+            c.model_dump() if hasattr(c, "model_dump") else c.dict()
+            for c in payload.candidates
+        ]
+        result = match_reference_candidates(
+            slot_texts=payload.slot_texts,
+            candidates=cands_dicts,
+            slot_icons=payload.slot_icons,
+            min_score=payload.min_score,
+            min_margin=payload.min_margin,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={"success": True, **result},
+        )
+    except Exception as e:
+        logger.error(f"[CHECK MATCH-REF] failed: {e}", exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "message": str(e), "error": "internal_error"},
+        )

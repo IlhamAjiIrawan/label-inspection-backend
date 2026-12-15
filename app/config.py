@@ -499,3 +499,10 @@ if not _raw_icon_tmpl_dir.is_absolute():
 else:
     ICON_TEMPLATE_DIR = _raw_icon_tmpl_dir.resolve()
 ICON_COMPARE_MODE = os.getenv("ICON_COMPARE_MODE", "warn").strip().lower()  # off | warn | strict
+
+# ---------------------------------------------------------------------------
+# Multi-Reference Auto-Match (RENCANA_MULTI_REFERENCE_DAN_AUTO_DETEKSI Tahap 2)
+# ---------------------------------------------------------------------------
+AUTO_MATCH_MIN_SCORE = float(os.getenv("AUTO_MATCH_MIN_SCORE", "0.70"))
+AUTO_MATCH_MIN_MARGIN = float(os.getenv("AUTO_MATCH_MIN_MARGIN", "0.05"))
+AUTO_MATCH_MAX_CANDIDATES = max(1, int(os.getenv("AUTO_MATCH_MAX_CANDIDATES", "15")))

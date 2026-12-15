@@ -461,7 +461,13 @@ def _build_ocr_result_from_dispatch(ocr_out: dict, original_filename: str, saved
     return result
 
 
-def process_ocr_job(image_bytes: bytes, original_filename: str, saved_filename: str, enqueued_at: float | None = None):
+def process_ocr_job(
+    image_bytes: bytes,
+    original_filename: str,
+    saved_filename: str,
+    enqueued_at: float | None = None,
+    script_hints: set[str] | None = None,
+):
     """
     Job OCR baru (R1-R6): fungsi sync, dijalankan di OCR_EXECUTOR.
 
@@ -489,7 +495,11 @@ def process_ocr_job(image_bytes: bytes, original_filename: str, saved_filename: 
         try:
             from app.ocr.dispatch import extract_label_text_from_bytes
 
-            ocr_out = extract_label_text_from_bytes(image_bytes, original_filename)
+            ocr_out = extract_label_text_from_bytes(
+                image_bytes,
+                original_filename,
+                script_hints=script_hints,
+            )
         except Exception as e_pre:
             logger.error(f"OCR engine failed for {saved_filename}: {e_pre}", exc_info=True)
             raise
@@ -631,6 +641,7 @@ async def post_status(
     label_slot: Optional[str] = Form(None),
     sheet_no: Optional[str] = Form(None),
     reference_id: Optional[str] = Form(None),
+    script_hints: Optional[str] = Form(None),
 ):
     global latest_source, latest_timestamp, latest_template_id, latest_template_name
     global latest_template_width, latest_template_height, latest_filename
@@ -813,6 +824,18 @@ async def post_status(
         print(f"[CHECK] session={_check_session_clean or '-'} slot={_label_slot_clean if _label_slot_clean != '' else '-'} ref={_reference_id_clean or '-'} -> {saved_filename}")
     print(f"[OCR] Queued: {saved_filename} (original: {client_filename})")
 
+    _parsed_script_hints = None
+    if script_hints and str(script_hints).strip():
+        _allowed_scripts = {"latin", "cyrillic", "el", "arabic"}
+        _tokens = {
+            s.strip().lower()
+            for s in str(script_hints).split(",")
+            if s.strip().lower() in _allowed_scripts
+        }
+        if _tokens:
+            _tokens.add("latin")
+            _parsed_script_hints = _tokens
+
     # --- Tahap 3 + 4-7: Trigger OCR via executor terkontrol (R6), cleanup via background (R9) ---
     # R3: bytes langsung (tanpa tempfile). R6: antrean terbatas → 503 bila penuh.
     try:
@@ -820,7 +843,7 @@ async def post_status(
 
         _enq = time.time()
         try:
-            submit_ocr(process_ocr_job, image_bytes, client_filename, saved_filename, _enq)
+            submit_ocr(process_ocr_job, image_bytes, client_filename, saved_filename, _enq, _parsed_script_hints)
         except QueueFull:
             return JSONResponse(
                 status_code=503,
@@ -829,7 +852,7 @@ async def post_status(
             )
     except Exception as e:
         logger.warning(f"submit_ocr failed, fallback BackgroundTasks: {e}")
-        background_tasks.add_task(process_ocr_job, image_bytes, client_filename, saved_filename, time.time())
+        background_tasks.add_task(process_ocr_job, image_bytes, client_filename, saved_filename, time.time(), _parsed_script_hints)
     # R9: cleanup + persist metadata lanjutan di background (setelah response).
     background_tasks.add_task(_cleanup_retake_background, saved_filename)
 
