@@ -84,6 +84,8 @@ def build_callback_payload(
         "preprocessed_pass": ocr_result.get("preprocessed_pass", 1),
         "processed_at": ocr_result.get("processed_at", ""),
         "processing_time_seconds": ocr_result.get("processing_time_seconds"),
+        "ocr_confidence": ocr_result.get("ocr_confidence"),
+        "timings": ocr_result.get("timings"),
         "file_size_bytes": ocr_result.get("file_size_bytes", 0),
     }
 

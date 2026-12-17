@@ -32,6 +32,13 @@ def _resolve_profile(profile_override: str | None = None) -> tuple:
         return (OCR_ENGINE or "paddle"), "small", False, "rapidocr_small"
 
 
+def _round_conf(val) -> float | None:
+    """Normalisasi nilai confidence OCR ke rentang 0..1 (4 desimal)."""
+    if isinstance(val, (int, float)):
+        return round(max(0.0, min(1.0, float(val))), 4)
+    return None
+
+
 def _blank_ocr_result(engine_name: str, profile_name: str, blank_info: dict) -> dict:
     """Bangun result OCR standar 'none' saat crop terdeteksi sebagai label kosong."""
     return {
@@ -51,6 +58,7 @@ def _blank_ocr_result(engine_name: str, profile_name: str, blank_info: dict) -> 
         "rec_threshold": OCR_REC_THRESHOLD if engine_name == "rapidocr" else None,
         "det_model": None,
         "rec_model": None,
+        "confidence": None,
         "image_scale": 1.0,
         "timings": {"blank_skip": True},
     }
@@ -115,6 +123,7 @@ def extract_label_text_from_bytes(
             "rec_threshold": OCR_REC_THRESHOLD,
             "det_model": lbl.get("det_model"),
             "rec_model": lbl.get("rec_model"),
+            "confidence": built.get("avg_confidence"),
             "image_scale": raw.get("image_scale", 1.0),
             "timings": raw.get("timings", {}),
         }
@@ -147,6 +156,7 @@ def extract_label_text_from_bytes(
             "rec_threshold": None,
             "det_model": "vitstr_tiny",
             "rec_model": "vitstr_tiny",
+            "confidence": _round_conf(out.get("confidence")),
             "image_scale": 1.0,
             "timings": out.get("timings", {}),
         }
@@ -172,6 +182,7 @@ def extract_label_text_from_bytes(
             "rec_threshold": None,
             "det_model": "surya_det3",
             "rec_model": "surya_rec2",
+            "confidence": _round_conf(out.get("confidence")),
             "image_scale": 1.0,
             "timings": out.get("timings", {}),
         }
@@ -259,6 +270,7 @@ def extract_label_text(
             "rec_threshold": OCR_REC_THRESHOLD,
             "det_model": lbl.get("det_model"),
             "rec_model": lbl.get("rec_model"),
+            "confidence": built.get("avg_confidence"),
             "image_scale": out.get("image_scale", 1.0),
             "timings": out.get("timings", {}),
         }
@@ -291,6 +303,7 @@ def extract_label_text(
             "rec_threshold": None,
             "det_model": "vitstr_tiny",
             "rec_model": "vitstr_tiny",
+            "confidence": _round_conf(out.get("confidence")),
             "image_scale": 1.0,
             "timings": out.get("timings", {}),
         }
@@ -316,6 +329,7 @@ def extract_label_text(
             "rec_threshold": None,
             "det_model": "surya_det3",
             "rec_model": "surya_rec2",
+            "confidence": _round_conf(out.get("confidence")),
             "image_scale": 1.0,
             "timings": out.get("timings", {}),
         }
@@ -408,6 +422,7 @@ def extract_label_text(
         "empty_reason": "no_text_detected_after_2pass" if _empty(cleaned) else None,
         "det_threshold": None,
         "rec_threshold": None,
+        "confidence": None,
         "preprocessing_steps": preprocessing_steps,
         "preprocessing_attempts": preprocessing_attempts,
         "preprocessed_pass": used_pass,

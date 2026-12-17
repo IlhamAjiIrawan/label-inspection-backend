@@ -99,6 +99,7 @@ def build_paddle_result(lines_raw: list[dict], det_thr: float, rec_thr: float) -
           empty_reason "no_text_detected" (raw_text "" — bukan "none").
     """
     kept: list[str] = []
+    rec_scores: list[float] = []
     for it in lines_raw or []:
         t = (it.get("text") or "").strip() if isinstance(it, dict) else str(it or "").strip()
         if not t:
@@ -110,6 +111,10 @@ def build_paddle_result(lines_raw: list[dict], det_thr: float, rec_thr: float) -
         if rs is not None and rs < rec_thr:
             continue
         kept.append(_WS_MULTI.sub(" ", t))
+        if isinstance(rs, (int, float)):
+            rec_scores.append(max(0.0, min(1.0, float(rs))))
+
+    avg_conf = round(sum(rec_scores) / len(rec_scores), 4) if rec_scores else None
     if not kept:
         return {
             "raw_text": "",
@@ -117,6 +122,7 @@ def build_paddle_result(lines_raw: list[dict], det_thr: float, rec_thr: float) -
             "lines": [],
             "text_present": False,
             "empty_reason": "no_text_detected",
+            "avg_confidence": None,
         }
     return {
         "raw_text": "\n".join(kept),      # tetap multiline (jejak audit mentah)
@@ -124,4 +130,5 @@ def build_paddle_result(lines_raw: list[dict], det_thr: float, rec_thr: float) -
         "lines": kept,                    # tetap ada (kompatibilitas payload/DB)
         "text_present": True,
         "empty_reason": None,
+        "avg_confidence": avg_conf,
     }

@@ -941,7 +941,11 @@ def _process_single_slot(
         "error": error_msg,
         "file_size_bytes": image_path.stat().st_size if image_path.exists() else 0,
         "processing_time_seconds": round(elapsed, 3),
+        "ocr_confidence": ocr_out.get("confidence"),
+        "timings": dict(ocr_out.get("timings") or {}),
     }
+
+    _t_compare0 = time.time()
 
     # --- COMPARE_TEXT_SIMILARITY_PLAN (2026-09-12): reference vs slot ---
     # Dihitung SEBELUM tulis slotN.json agar otomatis ikut callback yang ada.
@@ -1071,6 +1075,12 @@ def _process_single_slot(
                 "diff_details": [],
             }
             result["reference_excerpt"] = str(reference_text or "")[:120]
+
+    _total_slot_elapsed = round(time.time() - start, 3)
+    result["processing_time_seconds"] = _total_slot_elapsed
+    if isinstance(result.get("timings"), dict):
+        result["timings"]["compare_s"] = round(max(0.0, time.time() - _t_compare0), 4)
+        result["timings"]["total_s"] = _total_slot_elapsed
 
     odir = _batch_ocr_dir(batch_code)
     odir.mkdir(parents=True, exist_ok=True)
