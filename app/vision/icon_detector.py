@@ -105,6 +105,22 @@ def _extract_fabric_and_ink(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return ink_mask, fabric_mask
 
 
+def _quad_text_height(pts: np.ndarray, aabb_h: float) -> float:
+    """Estimasi tinggi baris teks tegak lurus dari quad OCR agar kemiringan tidak menggelembungkan h."""
+    if pts.shape[0] != 4:
+        return aabb_h
+    e01 = float(np.linalg.norm(pts[1] - pts[0]))
+    e12 = float(np.linalg.norm(pts[2] - pts[1]))
+    e23 = float(np.linalg.norm(pts[3] - pts[2]))
+    e30 = float(np.linalg.norm(pts[0] - pts[3]))
+    horiz_span = 0.5 * (e01 + e23)
+    vert_span = 0.5 * (e12 + e30)
+    if horiz_span > 1.0 and vert_span > 1.0:
+        est = min(vert_span, horiz_span) if vert_span > horiz_span * 1.6 else vert_span
+        return max(1.0, min(aabb_h, est))
+    return aabb_h
+
+
 def _normalize_ocr_entries(
     ocr_rows: list[dict[str, Any]] | None,
     ocr_boxes: list[Any] | None,
@@ -119,6 +135,7 @@ def _normalize_ocr_entries(
                 continue
             x0, y0 = float(pts[:, 0].min()), float(pts[:, 1].min())
             x1, y1 = float(pts[:, 0].max()), float(pts[:, 1].max())
+            aabb_h = max(1.0, y1 - y0)
             score = r.get("rec_score")
             if score is None:
                 score = r.get("score")
@@ -130,7 +147,8 @@ def _normalize_ocr_entries(
                     "x1": x1,
                     "y1": y1,
                     "w": max(1.0, x1 - x0),
-                    "h": max(1.0, y1 - y0),
+                    "h": aabb_h,
+                    "text_h": _quad_text_height(pts, aabb_h),
                     "text": str(r.get("text") or "").strip(),
                     "score": float(score) if score is not None else 1.0,
                 }
@@ -142,6 +160,7 @@ def _normalize_ocr_entries(
                 continue
             x0, y0 = float(pts[:, 0].min()), float(pts[:, 1].min())
             x1, y1 = float(pts[:, 0].max()), float(pts[:, 1].max())
+            aabb_h = max(1.0, y1 - y0)
             entries.append(
                 {
                     "pts": pts,
@@ -150,7 +169,8 @@ def _normalize_ocr_entries(
                     "x1": x1,
                     "y1": y1,
                     "w": max(1.0, x1 - x0),
-                    "h": max(1.0, y1 - y0),
+                    "h": aabb_h,
+                    "text_h": _quad_text_height(pts, aabb_h),
                     "text": "",
                     "score": 1.0,
                 }
@@ -159,14 +179,17 @@ def _normalize_ocr_entries(
 
 
 def _estimate_median_text_h(entries: list[dict[str, Any]], img_h: int) -> float:
+    def _eh(e: dict[str, Any]) -> float:
+        return float(e.get("text_h") or e["h"])
+
     heights = [
-        e["h"]
+        _eh(e)
         for e in entries
-        if 8.0 <= e["h"] <= 0.15 * float(img_h)
+        if 8.0 <= _eh(e) <= 0.15 * float(img_h)
         and (e["score"] >= 0.75 or len(e["text"]) >= 5)
     ]
     if not heights:
-        heights = [e["h"] for e in entries if 8.0 <= e["h"] <= 0.15 * float(img_h)]
+        heights = [_eh(e) for e in entries if 8.0 <= _eh(e) <= 0.15 * float(img_h)]
     if not heights:
         return 0.0
     return float(np.median(heights))
@@ -179,7 +202,8 @@ def _should_mask_ocr_entry(entry: dict[str, Any], median_text_h: float) -> bool:
     ber-skor rendah yang keliru mengelompokkan deretan simbol (mis. `"1X08"`).
     """
     txt = entry["text"]
-    w, h = entry["w"], entry["h"]
+    w = entry["w"]
+    h = float(entry.get("text_h") or entry["h"])
     score = entry["score"]
 
     # 1. Angka suhu pencucian di dalam ikon (kotak ringkas berisi 2-3 digit)
@@ -234,6 +258,18 @@ def _apply_smart_text_mask(
     return masked, preserved
 
 
+def _is_adjacent_to_symbol_body(dash: dict[str, Any], symbol_bodies: list[dict[str, Any]], ref_h: float) -> bool:
+    """True bila strip pendek berada tepat di bawah/atas/tumpang-tindih badan simbol besar (mis. garis delicate / alas setrika)."""
+    v_tol = max(16.0, ref_h * 0.40)
+    for sb in symbol_bodies:
+        xo = max(0.0, min(dash["x1"], sb["x1"]) - max(dash["x0"], sb["x0"]))
+        if xo < min(dash["w"], sb["w"]) * 0.35:
+            continue
+        if (sb["y0"] - 8.0) <= dash["cy"] <= (sb["y1"] + v_tol):
+            return True
+    return False
+
+
 def _find_cut_line_bands(
     boxes: list[dict[str, Any]],
     img_w: int,
@@ -241,7 +277,15 @@ def _find_cut_line_bands(
 ) -> list[tuple[float, float]]:
     """
     Deteksi pita y dari garis potong `- - - - ✂ -` berdasarkan deretan strip horizontal pendek.
+    Strip yang menempel langsung pada komponen simbol besar (garis bawah delicate / alas setrika)
+    dikecualikan agar barisan ikon perawatan tidak ikut terhapus sebagai garis potong.
     """
+    symbol_bodies = [
+        b
+        for b in boxes
+        if b["h"] >= max(24.0, ref_h * 0.55)
+        and (b["w"] * b["h"]) >= max(400.0, ref_h * ref_h * 0.30)
+    ]
     dash_max_h = max(16.0, ref_h * 0.28)
     dash_max_w = max(40.0, img_w * 0.14)
     dashes = [
@@ -250,6 +294,7 @@ def _find_cut_line_bands(
         if b["h"] <= dash_max_h
         and b["w"] <= dash_max_w
         and (b["w"] / max(b["h"], 1.0)) >= 1.55
+        and not _is_adjacent_to_symbol_body(b, symbol_bodies, ref_h)
     ]
     if len(dashes) < 3:
         return []

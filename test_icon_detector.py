@@ -207,6 +207,27 @@ def test_blank_and_text_only_labels_have_zero_icons():
     assert detect_and_classify_icons(txt_only, ocr_rows=rows)["icon_count"] == 0
 
 
+def test_tilted_ocr_quads_and_icon_bottom_bars():
+    """Quad teks miring (~3 deg) + strip bawah ikon tidak boleh memicu cut-band atau membuang ikon."""
+    img_ref, rows_ref = _build_synthetic_715_like_label()
+    # Geser sudut kanan quad OCR agar tinggi axis-aligned tampak > 1.35x tinggi tegak lurus
+    tilted_rows = []
+    for r in rows_ref:
+        pts = [list(p) for p in r["box"]]
+        if abs(pts[1][0] - pts[0][0]) > 150:
+            pts[1][1] += 28
+            pts[2][1] += 28
+        tilted_rows.append({**r, "box": pts})
+
+    # Simulasi garis pemisah/slice tipis di tepi bawah baris ikon agar bagian bawah ikon terpisah 2 px
+    img_bars = img_ref.copy()
+    cv2.line(img_bars, (60, 266), (382, 266), (232, 232, 232), 2)
+
+    res = detect_and_classify_icons(img_bars, ocr_rows=tilted_rows)
+    assert res["icon_count"] == 5, f"Expected 5 icons on tilted label with bottom bars, got {res['icon_count']} ({res['formatted_text']})"
+    assert res["formatted_text"] == "[Machine Wash Cold Delicate, Do Not Bleach, Tumble Dry Low, Cool Iron, Do Not Dry Clean]", f"Got {res['formatted_text']}"
+
+
 def run_real_samples() -> None:
     from app import config as _cfg
     from app.ocr.paddle_engine import decode_and_limit, extract_multiscript_paddle
@@ -226,6 +247,7 @@ def run_real_samples() -> None:
         ("759", "20261214/759/20261214-759-label-ref-auto-20261214-141610-front1.png", 5),
         ("760", "20261214/760/20261214-760-label-ref-auto-20261214-141610-back2.png", 0),
         ("761", "20261214/761/20261214-761-label-ref-auto-20261214-141610-back2.png", 0),
+        ("1341", "20261218/1341/20261218-1341-label-ref-tl-20261218-133047-back2.png", 5),
     ]
     for sid, rel, expected_count in targets:
         fpath = base / rel
@@ -238,7 +260,7 @@ def run_real_samples() -> None:
             fpath.read_bytes(),
             int(getattr(_cfg, "OCR_MAX_SIDE_PX", 0) or 0),
             float(getattr(_cfg, "OCR_SMALL_IMG_UPSCALE", 1.5) or 1.0),
-            int(getattr(_cfg, "OCR_SMALL_IMG_MIN_SIDE", 900) or 0),
+            int(getattr(_cfg, "OCR_SMALL_IMG_MIN_SIDE", 800) or 0),
         )
         t0 = time.perf_counter()
         res = detect_and_classify_icons(img, ocr_rows=rows)
@@ -259,6 +281,7 @@ if __name__ == "__main__":
         test_fine_grained_disambiguation,
         test_compare_icons_match_and_mismatch,
         test_blank_and_text_only_labels_have_zero_icons,
+        test_tilted_ocr_quads_and_icon_bottom_bars,
     ]
     for fn in tests:
         fn()
