@@ -506,3 +506,10 @@ ICON_COMPARE_MODE = os.getenv("ICON_COMPARE_MODE", "warn").strip().lower()  # of
 AUTO_MATCH_MIN_SCORE = float(os.getenv("AUTO_MATCH_MIN_SCORE", "0.70"))
 AUTO_MATCH_MIN_MARGIN = float(os.getenv("AUTO_MATCH_MIN_MARGIN", "0.05"))
 AUTO_MATCH_MAX_CANDIDATES = max(1, int(os.getenv("AUTO_MATCH_MAX_CANDIDATES", "15")))
+
+# ---------------------------------------------------------------------------
+# Typo Suggestion Engine (RENCANA_EDIT_HASIL_OCR_DAN_REKOMENDASI_TYPO Tahap 3)
+# ---------------------------------------------------------------------------
+TYPO_SUGGEST_ENABLED = os.getenv("TYPO_SUGGEST_ENABLED", "true").lower() == "true"
+TYPO_SUGGEST_MAX_EDIT = max(1, min(3, int(os.getenv("TYPO_SUGGEST_MAX_EDIT", "2"))))
+TYPO_SUGGEST_MIN_SCORE = float(os.getenv("TYPO_SUGGEST_MIN_SCORE", "0.80"))

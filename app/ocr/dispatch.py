@@ -47,6 +47,7 @@ def _blank_ocr_result(engine_name: str, profile_name: str, blank_info: dict) -> 
         "raw_text": "",
         "cleaned_text": "none",
         "lines": [],
+        "line_scores": [],
         "bold_lines": [],
         "icon_summary": {"icon_count": 0, "icons": [], "icon_boxes": [], "labels": [], "formatted_text": "[]"},
         "text_present": False,
@@ -116,6 +117,7 @@ def extract_label_text_from_bytes(
             "raw_text": built["raw_text"],
             "cleaned_text": built["cleaned_text"],
             "lines": built["lines"],
+            "line_scores": built.get("line_scores", []),
             "text_present": built["text_present"],
             "is_empty": False,
             "empty_reason": built["empty_reason"],
@@ -263,6 +265,7 @@ def extract_label_text(
             "raw_text": built["raw_text"],
             "cleaned_text": built["cleaned_text"],
             "lines": built["lines"],
+            "line_scores": built.get("line_scores", []),
             "text_present": built["text_present"],
             "is_empty": False,  # 'none' adalah nilai valid, bukan kosong
             "empty_reason": built["empty_reason"],

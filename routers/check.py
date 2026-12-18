@@ -932,6 +932,7 @@ def _process_single_slot(
         "raw_text": cleaned["raw_text"] if cleaned else "",
         "cleaned_text": cleaned["cleaned_text"] if cleaned else "",
         "lines": cleaned["lines"] if cleaned else [],
+        "line_scores": ocr_out.get("line_scores", []),
         "bold_lines": ocr_out.get("bold_lines", []),
         "icon_summary": ocr_out.get("icon_summary"),
         "is_empty": is_empty,
@@ -3006,6 +3007,58 @@ async def match_reference_endpoint(
         )
     except Exception as e:
         logger.error(f"[CHECK MATCH-REF] failed: {e}", exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "message": str(e), "error": "internal_error"},
+        )
+
+
+class RecompareTextRequest(BaseModel):
+    reference_text: str = ""
+    corrected_text: str = ""
+    corrected_lines: Optional[List[str]] = None
+    threshold: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+@router.post("/recompare-text")
+async def recompare_text_endpoint(
+    payload: RecompareTextRequest,
+    request: Request,
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    x_api_key_lower: Optional[str] = Header(None, alias="x-api-key"),
+):
+    """
+    Stateless text recompare endpoint (Tahap 4a): mengevaluasi ulang teks Check
+    hasil edit operator terhadap teks Reference memakai compare_slot() tanpa menulis
+    ke disk/cache dan tanpa menyentuh audit Bold/Icon.
+    """
+    effective_key = (
+        x_api_key
+        or x_api_key_lower
+        or request.headers.get("X-API-Key")
+        or request.headers.get("x-api-key")
+    )
+    if not _validate_api_key(effective_key):
+        return JSONResponse(
+            status_code=401,
+            content={"success": False, "message": "Invalid or missing X-API-Key", "error": "unauthorized"},
+        )
+
+    try:
+        from app.compare_text.similarity import recompare_text
+
+        sim = recompare_text(
+            payload.reference_text or "",
+            payload.corrected_text or "",
+            payload.corrected_lines,
+            payload.threshold,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={"success": True, "similarity": sim},
+        )
+    except Exception as e:
+        logger.error(f"[CHECK RECOMPARE-TEXT] failed: {e}", exc_info=True)
         return JSONResponse(
             status_code=500,
             content={"success": False, "message": str(e), "error": "internal_error"},

@@ -918,3 +918,31 @@ def compare_batch_by_side(slot_results: list, threshold: float = 0.85) -> dict:
             "decisions": [],
             "reason": f"exception:{type(e).__name__}"[:120],
         }
+
+
+def recompare_text(
+    reference_text: str,
+    corrected_text: str,
+    corrected_lines: Optional[list] = None,
+    threshold: Optional[float] = None,
+) -> dict:
+    """Stateless wrapper around compare_slot for manual text correction checks."""
+    if threshold is None:
+        try:
+            from app.config import SIMILARITY_PASS_THRESHOLD
+            eff_threshold = float(SIMILARITY_PASS_THRESHOLD)
+        except Exception:
+            eff_threshold = 0.85
+    else:
+        eff_threshold = float(threshold)
+
+    lines = corrected_lines
+    if not lines:
+        lines = [ln.strip() for ln in (corrected_text or "").splitlines() if ln.strip()]
+
+    return compare_slot(
+        reference_text or "",
+        corrected_text or "",
+        lines,
+        eff_threshold,
+    )

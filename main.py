@@ -29,7 +29,7 @@ from fastapi import FastAPI, HTTPException, File, UploadFile, Form, BackgroundTa
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import List, Optional
 import os
 import json
 import tempfile
@@ -445,6 +445,7 @@ def _build_ocr_result_from_dispatch(ocr_out: dict, original_filename: str, saved
         "raw_text": cleaned["raw_text"] if cleaned else "",
         "cleaned_text": cleaned["cleaned_text"] if cleaned else "",
         "lines": cleaned["lines"] if cleaned else [],
+        "line_scores": ocr_out.get("line_scores", []),
         "bold_lines": ocr_out.get("bold_lines", []),
         "icon_summary": ocr_out.get("icon_summary"),
         "is_empty": is_empty,
@@ -1210,6 +1211,7 @@ async def get_ocr_latest(filename: Optional[str] = Query(None, description="Opti
                     "raw_text": specific.get("raw_text", ""),
                     "cleaned_text": specific.get("cleaned_text", ""),
                     "lines": specific.get("lines", []),
+                    "line_scores": specific.get("line_scores", []),
                     "bold_lines": specific.get("bold_lines", []),
                     "icon_summary": specific.get("icon_summary"),
                     "processed_at": specific.get("processed_at", ""),
@@ -1328,6 +1330,7 @@ async def get_ocr_latest(filename: Optional[str] = Query(None, description="Opti
             "raw_text": result.get("raw_text", ""),
             "cleaned_text": result.get("cleaned_text", ""),
             "lines": result.get("lines", []),
+            "line_scores": result.get("line_scores", []),
             "bold_lines": result.get("bold_lines", []),
             "icon_summary": result.get("icon_summary"),
             "processed_at": result.get("processed_at", ""),
@@ -1659,6 +1662,7 @@ async def get_ocr_by_filename(filename: str, wait: float = Query(0.0, descriptio
             "raw_text": result.get("raw_text", ""),
             "cleaned_text": result.get("cleaned_text", ""),
             "lines": result.get("lines", []),
+            "line_scores": result.get("line_scores", []),
             "bold_lines": result.get("bold_lines", []),
             "icon_summary": result.get("icon_summary"),
             "processed_at": result.get("processed_at", ""),
@@ -2409,6 +2413,41 @@ async def update_model_settings(
         }
     except Exception as e:
         return JSONResponse(status_code=400, content={"success": False, "message": str(e)})
+
+
+class SuggestCorrectionsPayload(BaseModel):
+    text: str = ""
+    mode: Optional[str] = "reference"
+    line_scores: Optional[List[Optional[float]]] = None
+    scripts: Optional[List[str]] = None
+    extra_vocab: Optional[List[str]] = None
+
+
+@app.post("/api/ocr/suggest-corrections")
+async def ocr_suggest_corrections(
+    payload: SuggestCorrectionsPayload,
+    request: Request,
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+):
+    """Berikan rekomendasi perbaikan typo per kata (advisory-only)."""
+    effective_key = x_api_key or request.headers.get("x-api-key") or request.query_params.get("api_key")
+    if LARAVEL_API_KEY and effective_key:
+        if effective_key != LARAVEL_API_KEY and effective_key != globals().get("CHECK_API_KEY", ""):
+            return JSONResponse(status_code=401, content={"success": False, "message": "Invalid API Key"})
+
+    from app.compare_text.typo_suggest import suggest_corrections
+
+    res = suggest_corrections(
+        text=payload.text or "",
+        mode=payload.mode or "reference",
+        line_scores=payload.line_scores,
+        scripts=payload.scripts,
+        extra_vocab=payload.extra_vocab,
+    )
+    return {
+        "success": True,
+        "data": res,
+    }
 
 
 @app.get("/")

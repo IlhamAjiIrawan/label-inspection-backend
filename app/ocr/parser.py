@@ -100,6 +100,7 @@ def build_paddle_result(lines_raw: list[dict], det_thr: float, rec_thr: float) -
     """
     kept: list[str] = []
     rec_scores: list[float] = []
+    line_scores: list[float | None] = []
     for it in lines_raw or []:
         t = (it.get("text") or "").strip() if isinstance(it, dict) else str(it or "").strip()
         if not t:
@@ -112,7 +113,11 @@ def build_paddle_result(lines_raw: list[dict], det_thr: float, rec_thr: float) -
             continue
         kept.append(_WS_MULTI.sub(" ", t))
         if isinstance(rs, (int, float)):
-            rec_scores.append(max(0.0, min(1.0, float(rs))))
+            clamped = round(max(0.0, min(1.0, float(rs))), 4)
+            rec_scores.append(clamped)
+            line_scores.append(clamped)
+        else:
+            line_scores.append(None)
 
     avg_conf = round(sum(rec_scores) / len(rec_scores), 4) if rec_scores else None
     if not kept:
@@ -120,6 +125,7 @@ def build_paddle_result(lines_raw: list[dict], det_thr: float, rec_thr: float) -
             "raw_text": "",
             "cleaned_text": NONE_TEXT,
             "lines": [],
+            "line_scores": [],
             "text_present": False,
             "empty_reason": "no_text_detected",
             "avg_confidence": None,
@@ -128,6 +134,7 @@ def build_paddle_result(lines_raw: list[dict], det_thr: float, rec_thr: float) -
         "raw_text": "\n".join(kept),      # tetap multiline (jejak audit mentah)
         "cleaned_text": " ".join(kept),   # ★ single-line, tanpa "\n"
         "lines": kept,                    # tetap ada (kompatibilitas payload/DB)
+        "line_scores": line_scores,
         "text_present": True,
         "empty_reason": None,
         "avg_confidence": avg_conf,
