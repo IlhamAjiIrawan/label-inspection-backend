@@ -2,7 +2,7 @@
 app/compare_text/typo_suggest.py — Rekomendasi perbaikan typo OCR multi-aksara (advisory-only).
 
 Mendukung 4 aksara sesuai router OCR (`script_router.py`):
-  - latin    : Latin + diakritik Eropa
+  - latin    : Latin + diakritik Eropa (ES/PT/FR/DE/IT/EN/ID + compound '/')
   - cyrillic : Sirilik (Rusia, Ukraina, Bulgaria, Kazakhstan)
   - el       : Yunani
   - arabic   : Arab
@@ -13,8 +13,9 @@ Prinsip keamanan:
      ditandai (`flags`: numeric_protected), TIDAK pernah diberi saran.
   3. Tidak melintasi aksara (Latin hanya ke Latin, Sirilik hanya ke Sirilik,
      Yunani hanya ke Yunani, Arab hanya ke Arab).
-  4. Token campuran homoglyph (mis. huruf Sirilik terselip di kata Latin atau
-     sebaliknya) dinormalkan ke aksara dominannya terlebih dahulu.
+  4. Token campuran homoglyph (mis. huruf Sirilik/Yunani terselip di kata Latin,
+     termasuk yang disertai digit confusable seperti Р0LYESTER) dinormalkan ke
+     aksara dominannya terlebih dahulu.
   5. Mode "check" mengabaikan teks/vocab Reference untuk mencegah cacat nyata
      (mis. salah cetak pada label produksi) disarankan menjadi PASS.
 """
@@ -35,11 +36,11 @@ except ImportError:
 
 _VOCAB_DIR = Path(__file__).resolve().parent / "vocab"
 _VOCAB_FILE = _VOCAB_DIR / "care_label_en.txt"
-_SCRIPT_VOCAB_FILES: Dict[str, Path] = {
-    "latin": _VOCAB_DIR / "care_label_en.txt",
-    "cyrillic": _VOCAB_DIR / "care_label_cyrillic.txt",
-    "el": _VOCAB_DIR / "care_label_el.txt",
-    "arabic": _VOCAB_DIR / "care_label_arabic.txt",
+_SCRIPT_VOCAB_FILES: Dict[str, List[Path]] = {
+    "latin": [_VOCAB_DIR / "care_label_en.txt", _VOCAB_DIR / "care_label_latin_intl.txt"],
+    "cyrillic": [_VOCAB_DIR / "care_label_cyrillic.txt"],
+    "el": [_VOCAB_DIR / "care_label_el.txt"],
+    "arabic": [_VOCAB_DIR / "care_label_arabic.txt"],
 }
 
 _CONFUSABLE_DIGIT_TO_LATIN = str.maketrans({
@@ -112,12 +113,15 @@ _HOMOGLYPH_TO_GREEK = {
 }
 
 _TOKEN_RE = re.compile(r"\S+")
-_STRIP_EDGE_PUNCT_CHARS = "([{\"'.,;:!?\u060c\u061b\u061f"
-_STRIP_EDGE_PUNCT_RE = re.compile(r"^[\(\[\{\"',.;:!?\u060c\u061b\u061f]+|[\)\]\}\"',.;:!?\u060c\u061b\u061f]+$")
+_STRIP_EDGE_PUNCT_RE = re.compile(
+    r"^[\(\[\{\"',.;:!?\u060c\u061b\u061f/\\]+|[\)\]\}\"',.;:!?\u060c\u061b\u061f/\\]+$"
+)
 _ARABIC_MARKS_RE = re.compile(r"[\u0640\u064B-\u065F\u0670]")
 _CODE_PREFIX_RE = re.compile(r"^(RN|CA|PO|SKU|ART|LOT|STYLE|SZ|ID)[-_#:]?\d+", re.IGNORECASE)
+_SLASH_SUB_CHARS = ("V", "I", "L", "|", "\\")
 
 _SCRIPT_VOCAB_CACHE: Dict[str, Set[str]] = {}
+_SCRIPT_COMPOUND_CACHE: Dict[str, Set[str]] = {}
 
 
 def _get_settings() -> Tuple[bool, int, float, float]:
@@ -170,60 +174,85 @@ def _detect_token_script(token: str) -> str:
     return "mixed"
 
 
+def _fold_latin_diacritics(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
 def _strip_diacritics_for_script(text: str, script: str) -> str:
+    nfc = unicodedata.normalize("NFC", text)
     if script == "arabic":
-        return _ARABIC_MARKS_RE.sub("", text)
+        return _ARABIC_MARKS_RE.sub("", nfc)
     if script == "el":
-        decomposed = unicodedata.normalize("NFKD", text)
+        decomposed = unicodedata.normalize("NFKD", nfc)
         stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
         return stripped.upper()
-    return text
+    return nfc
 
 
 def _normalize_vocab_token(raw: str, expected_script: Optional[str] = None) -> Optional[Tuple[str, str]]:
-    core = _STRIP_EDGE_PUNCT_RE.sub("", raw or "").strip()
+    core = _STRIP_EDGE_PUNCT_RE.sub("", unicodedata.normalize("NFC", raw or "")).strip()
     if not core:
         return None
+    if any(ch.isdigit() for ch in core):
+        return None
+
     sc = _detect_token_script(core)
     if sc not in ("latin", "cyrillic", "el", "arabic"):
         return None
     if expected_script and sc != expected_script:
         return None
-    if any(ch.isdigit() for ch in core):
-        return None
 
     norm = _strip_diacritics_for_script(core, sc)
     if sc != "arabic":
         norm = norm.upper()
-    min_len = 2 if sc == "arabic" else 2
-    if len(norm) < min_len:
+    if len(norm) < 2:
         return None
-    if not all(_char_script(ch) == sc for ch in norm):
+    if not all((_char_script(ch) == sc or ch == "/") for ch in norm):
+        return None
+    if norm.startswith("/") or norm.endswith("/") or "//" in norm:
         return None
     return norm, sc
 
 
-def load_script_vocab(script: str) -> Set[str]:
-    if script in _SCRIPT_VOCAB_CACHE:
-        return _SCRIPT_VOCAB_CACHE[script]
+def _load_script_caches(script: str) -> Tuple[Set[str], Set[str]]:
+    if script in _SCRIPT_VOCAB_CACHE and script in _SCRIPT_COMPOUND_CACHE:
+        return _SCRIPT_VOCAB_CACHE[script], _SCRIPT_COMPOUND_CACHE[script]
 
     words: Set[str] = set()
-    vfile = _SCRIPT_VOCAB_FILES.get(script)
+    compounds: Set[str] = set()
+    vfiles = _SCRIPT_VOCAB_FILES.get(script, [])
     try:
-        if vfile and vfile.is_file():
+        for vfile in vfiles:
+            if not vfile.is_file():
+                continue
             for raw_line in vfile.read_text(encoding="utf-8").splitlines():
                 line = raw_line.split("#", 1)[0].strip()
                 if not line:
                     continue
                 for w in line.split():
                     parsed = _normalize_vocab_token(w, expected_script=script)
-                    if parsed:
-                        words.add(parsed[0])
+                    if not parsed:
+                        continue
+                    norm_tok, _ = parsed
+                    if "/" in norm_tok:
+                        compounds.add(norm_tok)
+                        for part in norm_tok.split("/"):
+                            if len(part) >= 2:
+                                words.add(part)
+                    else:
+                        words.add(norm_tok)
     except Exception:
-        if script == "latin":
+        if script == "latin" and not words:
             words.update({"COTTON", "POLYESTER", "MADE", "INDONESIA", "WASH", "COLD", "BLEACH", "IRON", "DRY"})
 
     _SCRIPT_VOCAB_CACHE[script] = words
+    _SCRIPT_COMPOUND_CACHE[script] = compounds
+    return words, compounds
+
+
+def load_script_vocab(script: str) -> Set[str]:
+    words, _ = _load_script_caches(script)
     return words
 
 
@@ -236,6 +265,7 @@ def _normalize_script_list(scripts: Optional[Sequence[str]]) -> Set[str]:
         return {"latin", "cyrillic", "el", "arabic"}
     alias = {
         "latin": "latin", "en": "latin", "eng": "latin", "id": "latin", "fr": "latin", "es": "latin", "de": "latin",
+        "pt": "latin", "it": "latin",
         "cyrillic": "cyrillic", "cyr": "cyrillic", "ru": "cyrillic", "bg": "cyrillic", "uk": "cyrillic", "kk": "cyrillic",
         "el": "el", "gr": "el", "greek": "el",
         "arabic": "arabic", "ar": "arabic", "arab": "arabic",
@@ -251,17 +281,20 @@ def _normalize_script_list(scripts: Optional[Sequence[str]]) -> Set[str]:
 def _is_numeric_or_code(core: str) -> bool:
     if not core:
         return True
-    if "%" in core:
-        return True
     if _CODE_PREFIX_RE.match(core):
-        return True
-    if any(sep in core for sep in ("/", "\\", "#")):
-        return True
-    if re.search(r"\d+\.\d+", core):
         return True
 
     digits = sum(1 for c in core if c.isdigit())
     letters = sum(1 for c in core if _char_script(c) is not None)
+
+    if "%" in core:
+        # '100%' -> numeric_protected; namun '35%P0LYESTER' tetap dipecah di loop token
+        return digits > 0 and letters < 3
+    if any(sep in core for sep in ("/", "\\", "#")):
+        # Hanya proteksi slash/simbol bila mengandung digit (mis. 10/12, #123, S/10)
+        return digits > 0 or "#" in core
+    if re.search(r"\d+\.\d+", core):
+        return True
     if digits > 0 and letters == 0:
         return True
     if digits >= 3 or (digits >= 2 and letters < 4):
@@ -304,11 +337,17 @@ def _match_case(candidate_upper: str, sample: str, script: str) -> str:
     return candidate_upper
 
 
-def _prepare_vocab_by_script(extra_vocab: Optional[Iterable[str]], mode: str) -> Dict[str, Set[str]]:
-    by_script: Dict[str, Set[str]] = {
-        sc: set(load_script_vocab(sc))
-        for sc in ("latin", "cyrillic", "el", "arabic")
-    }
+def _prepare_vocab_by_script(
+    extra_vocab: Optional[Iterable[str]],
+    mode: str,
+) -> Tuple[Dict[str, Set[str]], Dict[str, Set[str]]]:
+    by_script: Dict[str, Set[str]] = {}
+    compounds_by_script: Dict[str, Set[str]] = {}
+    for sc in ("latin", "cyrillic", "el", "arabic"):
+        w, comp = _load_script_caches(sc)
+        by_script[sc] = set(w)
+        compounds_by_script[sc] = set(comp)
+
     # Prinsip keamanan 6: mode "check" DILARANG memakai kosakata Reference.
     if mode != "check" and extra_vocab:
         for item in extra_vocab:
@@ -316,60 +355,178 @@ def _prepare_vocab_by_script(extra_vocab: Optional[Iterable[str]], mode: str) ->
                 continue
             for raw in str(item).split():
                 parsed = _normalize_vocab_token(raw)
-                if parsed:
-                    norm_word, sc = parsed
-                    if len(norm_word) >= 3:
-                        by_script[sc].add(norm_word)
-    return by_script
+                if not parsed:
+                    continue
+                norm_word, sc = parsed
+                if "/" in norm_word:
+                    compounds_by_script[sc].add(norm_word)
+                    for part in norm_word.split("/"):
+                        if len(part) >= 2:
+                            by_script[sc].add(part)
+                elif len(norm_word) >= 3:
+                    by_script[sc].add(norm_word)
+
+    return by_script, compounds_by_script
 
 
-def _resolve_mixed_homoglyph(
+def _build_latin_fold_index(latin_vocab: Set[str]) -> Dict[str, List[str]]:
+    idx: Dict[str, List[str]] = {}
+    for vw in latin_vocab:
+        folded = _fold_latin_diacritics(vw)
+        if folded != vw:
+            idx.setdefault(folded, []).append(vw)
+    for k in idx:
+        idx[k].sort()
+    return idx
+
+
+def _resolve_mixed_or_digit_token(
     core: str,
+    tok_script: str,
     vocab_by_script: Dict[str, Set[str]],
     allowed_scripts: Set[str],
-) -> Optional[Tuple[str, str]]:
+) -> Optional[Tuple[str, str, float, str]]:
     """
-    Coba normalkan token campuran homoglyph ke aksara dominannya:
-    - Latin dominan -> coba ganti homoglyph Sirilik/Yunani menjadi Latin.
-    - Sirilik dominan -> coba ganti homoglyph Latin menjadi Sirilik.
-    - Yunani dominan -> coba ganti homoglyph Latin/Sirilik menjadi Yunani.
+    Tangani token campur aksara (homoglyph) maupun campur digit confusable
+    (mis. INDONES1A -> INDONESIA, ХЛ0ПОК -> ХЛОПОК, Р0LYESTER -> POLYESTER).
     """
     counts = _count_scripts(core)
     ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
     dominant_sc = ranked[0][0] if ranked and ranked[0][1] > 0 else "latin"
 
-    attempts: List[Tuple[str, Dict[str, str]]] = []
     if dominant_sc == "cyrillic":
-        attempts = [
-            ("cyrillic", _HOMOGLYPH_TO_CYRILLIC),
-            ("latin", _HOMOGLYPH_TO_LATIN),
-            ("el", _HOMOGLYPH_TO_GREEK),
-        ]
+        order = [("cyrillic", _HOMOGLYPH_TO_CYRILLIC, _CONFUSABLE_DIGIT_TO_CYRILLIC),
+                 ("latin", _HOMOGLYPH_TO_LATIN, _CONFUSABLE_DIGIT_TO_LATIN),
+                 ("el", _HOMOGLYPH_TO_GREEK, _CONFUSABLE_DIGIT_TO_GREEK)]
     elif dominant_sc == "el":
-        attempts = [
-            ("el", _HOMOGLYPH_TO_GREEK),
-            ("latin", _HOMOGLYPH_TO_LATIN),
-            ("cyrillic", _HOMOGLYPH_TO_CYRILLIC),
-        ]
+        order = [("el", _HOMOGLYPH_TO_GREEK, _CONFUSABLE_DIGIT_TO_GREEK),
+                 ("latin", _HOMOGLYPH_TO_LATIN, _CONFUSABLE_DIGIT_TO_LATIN),
+                 ("cyrillic", _HOMOGLYPH_TO_CYRILLIC, _CONFUSABLE_DIGIT_TO_CYRILLIC)]
     else:
-        attempts = [
-            ("latin", _HOMOGLYPH_TO_LATIN),
-            ("cyrillic", _HOMOGLYPH_TO_CYRILLIC),
-            ("el", _HOMOGLYPH_TO_GREEK),
-        ]
+        order = [("latin", _HOMOGLYPH_TO_LATIN, _CONFUSABLE_DIGIT_TO_LATIN),
+                 ("cyrillic", _HOMOGLYPH_TO_CYRILLIC, _CONFUSABLE_DIGIT_TO_CYRILLIC),
+                 ("el", _HOMOGLYPH_TO_GREEK, _CONFUSABLE_DIGIT_TO_GREEK)]
 
-    for target_sc, hmap in attempts:
+    has_digit = any(ch.isdigit() for ch in core)
+    for target_sc, hmap, dmap in order:
         if target_sc not in allowed_scripts:
             continue
-        fixed = "".join(hmap.get(ch, ch) for ch in core)
-        if fixed == core:
+        step1 = "".join(hmap.get(ch, ch) for ch in core) if tok_script == "mixed" else core
+        step2 = _strip_diacritics_for_script(step1, target_sc).upper()
+        if has_digit and dmap is not None:
+            step2_digit = step2.translate(dmap)
+        else:
+            step2_digit = step2
+
+        if _detect_token_script(step2_digit) != target_sc or any(ch.isdigit() for ch in step2_digit):
             continue
-        if _detect_token_script(fixed) != target_sc:
-            continue
-        norm = _strip_diacritics_for_script(fixed, target_sc).upper()
-        if norm in vocab_by_script[target_sc]:
-            return _match_case(norm, core, target_sc), target_sc
+
+        if step2_digit in vocab_by_script[target_sc] and step2_digit != core.upper():
+            diffs: List[str] = []
+            for a, b in zip(core.upper(), step2_digit):
+                if a != b and f"{a}→{b}" not in diffs:
+                    diffs.append(f"{a}→{b}")
+            reason = "confusable:" + (",".join(diffs) if diffs else ("homoglyph" if tok_script == "mixed" else "digit_to_letter"))
+            score = 0.96 if tok_script == "mixed" and not has_digit else 0.95
+            return _match_case(step2_digit, core, target_sc), target_sc, score, reason
+
     return None
+
+
+def _suggest_slash_compound(
+    core: str,
+    tok_script: str,
+    vocab_by_script: Dict[str, Set[str]],
+    compounds_by_script: Dict[str, Set[str]],
+    min_score: float,
+) -> Optional[Tuple[List[Dict[str, Any]], str]]:
+    """
+    Tangani kata majemuk dengan '/' (mis. 'CHICAVEXP/EXTRA' -> 'CHICA/EXP/EXTRA')
+    tanpa menyentuh kode numerik.
+    """
+    if tok_script not in vocab_by_script:
+        return None
+    cmp_core = _strip_diacritics_for_script(core, tok_script)
+    if tok_script != "arabic":
+        cmp_core = cmp_core.upper()
+
+    compounds = compounds_by_script.get(tok_script, set())
+    if cmp_core in compounds:
+        return None  # Sudah valid persis
+
+    # 1. Cocokkan ke daftar compound slash yang ada di vocab/katalog
+    cands: List[Tuple[float, int, str, str]] = []
+    for cv in compounds:
+        if abs(len(cv) - len(cmp_core)) > 2:
+            continue
+        dist = _levenshtein(cmp_core, cv)
+        if dist <= 0 or dist > 2:
+            continue
+        sc = _ratio_0_1(cmp_core, cv)
+        if sc >= min_score:
+            cands.append((sc, -dist, cv, "compound"))
+
+    # 2. Coba rekonstruksi 1 karakter V/I/L/|/\ yang terbaca menggantikan '/' antar kata valid
+    if not cands:
+        vocab_words = vocab_by_script[tok_script]
+        parts = cmp_core.split("/")
+        repaired_variants: List[str] = []
+        for idx, part in enumerate(parts):
+            if part in vocab_words or len(part) < 6:
+                continue
+            for pos in range(2, len(part) - 2):
+                if part[pos] not in _SLASH_SUB_CHARS:
+                    continue
+                left_p, right_p = part[:pos], part[pos + 1:]
+                if left_p in vocab_words and right_p in vocab_words:
+                    new_parts = list(parts)
+                    new_parts[idx] = left_p + "/" + right_p
+                    if all((np in vocab_words or "/" in np) for np in new_parts if np):
+                        repaired = "/".join(new_parts)
+                        if repaired not in repaired_variants:
+                            repaired_variants.append(repaired)
+                            cands.append((0.94, -1, repaired, f"confusable:{part[pos]}→/"))
+
+    if not cands:
+        return None
+    cands.sort(reverse=True)
+    out = [
+        {"text": _match_case(vw, core, tok_script), "score": round(sc, 4), "reason": rsn}
+        for sc, _nd, vw, rsn in cands[:3]
+    ]
+    return out, tok_script
+
+
+def _iter_line_subtokens(line_str: str) -> Iterable[Tuple[str, int, int, bool]]:
+    """
+    Yield (core, start, end, from_slash_split) dari baris teks:
+    - Token biasa tetap utuh;
+    - Jika token memakai '%' diikuti kata >=3 huruf (mis. '35%P0LYESTER'),
+      pecah menjadi ('35%', ...) + ('P0LYESTER', ...).
+    - Jika token memakai '/' tanpa digit, yield sebagai 1 compound token lebih dulu.
+    """
+    for m in _TOKEN_RE.finditer(line_str):
+        raw_tok = unicodedata.normalize("NFC", m.group(0))
+        core = _STRIP_EDGE_PUNCT_RE.sub("", raw_tok)
+        if not core:
+            continue
+        start_offset = raw_tok.find(core)
+        tok_start = m.start() + max(0, start_offset)
+        tok_end = tok_start + len(core)
+
+        # Kasus '35%P0LYESTER' atau '65%ALGODÓN/35%POLIÉSTER'
+        if "%" in core and any(ch.isalpha() for ch in core):
+            pct_match = re.match(r"^(\d+(?:[.,]\d+)?%)(.+)$", core)
+            if pct_match:
+                num_part = pct_match.group(1)
+                rest_part = pct_match.group(2).strip("/")
+                yield num_part, tok_start, tok_start + len(num_part), False
+                if rest_part:
+                    r_off = core.find(rest_part, len(num_part))
+                    yield rest_part, tok_start + r_off, tok_start + r_off + len(rest_part), False
+                continue
+
+        yield core, tok_start, tok_end, False
 
 
 def suggest_corrections(
@@ -382,7 +539,7 @@ def suggest_corrections(
 ) -> Dict[str, Any]:
     """
     Analisis teks OCR baris per baris dan kembalikan daftar saran typo per kata
-    across 4 scripts (latin, cyrillic, el, arabic) tanpa lintas aksara.
+    di 4 aksara (latin, cyrillic, el, arabic) tanpa lintas aksara.
     """
     enabled, max_edit, min_score, low_conf_thr = _get_settings()
     if not enabled:
@@ -390,11 +547,13 @@ def suggest_corrections(
 
     clean_mode = "check" if str(mode).strip().lower() == "check" else "reference"
     allowed_scripts = _normalize_script_list(scripts)
-    vocab_by_script = _prepare_vocab_by_script(extra_vocab, clean_mode)
+    vocab_by_script, compounds_by_script = _prepare_vocab_by_script(extra_vocab, clean_mode)
+    latin_fold_idx = _build_latin_fold_index(vocab_by_script["latin"])
+
     suggestions: List[Dict[str, Any]] = []
     flags: List[Dict[str, Any]] = []
 
-    raw_lines = str(text or "").splitlines()
+    raw_lines = unicodedata.normalize("NFC", str(text or "")).splitlines()
     for line_idx, line_str in enumerate(raw_lines, start=1):
         # Flag low_confidence berdasarkan rec_score per baris dari engine OCR
         if line_scores and (line_idx - 1) < len(line_scores):
@@ -409,17 +568,9 @@ def suggest_corrections(
                     "reason": "low_confidence",
                 })
 
-        for m in _TOKEN_RE.finditer(line_str):
+        for core, tok_start, tok_end, _from_split in _iter_line_subtokens(line_str):
             if len(suggestions) >= max_suggestions:
                 break
-
-            raw_tok = m.group(0)
-            core = _STRIP_EDGE_PUNCT_RE.sub("", raw_tok)
-            if not core:
-                continue
-            start_offset = raw_tok.find(core)
-            tok_start = m.start() + max(0, start_offset)
-            tok_end = tok_start + len(core)
 
             if len(core) < 3:
                 continue
@@ -437,56 +588,83 @@ def suggest_corrections(
 
             tok_script = _detect_token_script(core)
 
-            # Kasus 1: Token huruf bercampur angka confusable (mis. INDONES1A, ХЛ0ПОК, ΒΑΜΒΑΚ1->tidak, dsb.)
-            has_digit = any(ch.isdigit() for ch in core)
-            if has_digit:
-                digit_map = None
-                if tok_script == "latin":
-                    digit_map = _CONFUSABLE_DIGIT_TO_LATIN
-                elif tok_script == "cyrillic":
-                    digit_map = _CONFUSABLE_DIGIT_TO_CYRILLIC
-                elif tok_script == "el":
-                    digit_map = _CONFUSABLE_DIGIT_TO_GREEK
+            # Kasus Khusus: Token majemuk berpemisah '/' tanpa digit (mis. 'CHICAVEXP/EXTRA' atau 'COTTON/P0LYESTER')
+            if "/" in core:
+                slash_res = None
+                if tok_script in allowed_scripts:
+                    slash_res = _suggest_slash_compound(
+                        core, tok_script, vocab_by_script, compounds_by_script, min_score
+                    )
+                if slash_res:
+                    cands_out, sc_out = slash_res
+                    suggestions.append({
+                        "line": line_idx,
+                        "start": tok_start,
+                        "end": tok_end,
+                        "original": core,
+                        "script": sc_out,
+                        "candidates": cands_out,
+                        "severity": "word",
+                    })
+                    continue
 
-                if digit_map and tok_script in allowed_scripts:
-                    fixed_upper = _strip_diacritics_for_script(core, tok_script).upper().translate(digit_map)
-                    if fixed_upper in vocab_by_script[tok_script] and fixed_upper != core.upper():
-                        diff_desc = []
-                        for a, b in zip(core.upper(), fixed_upper):
-                            if a != b and f"{a}→{b}" not in diff_desc:
-                                diff_desc.append(f"{a}→{b}")
-                        reason = "confusable:" + (",".join(diff_desc) if diff_desc else "digit_to_letter")
-                        suggestions.append({
-                            "line": line_idx,
-                            "start": tok_start,
-                            "end": tok_end,
-                            "original": core,
-                            "script": tok_script,
-                            "candidates": [{
-                                "text": _match_case(fixed_upper, core, tok_script),
-                                "score": 0.95,
-                                "reason": reason,
-                            }],
-                            "severity": "word",
-                        })
+                # Jika compound belum ketemu, periksa tiap segmen di antara '/' (mis. 'COTTON/P0LYESTER')
+                seg_offset = 0
+                for seg in core.split("/"):
+                    seg_len = len(seg)
+                    seg_start = tok_start + seg_offset
+                    seg_offset += seg_len + 1
+                    if len(seg) < 3 or _is_numeric_or_code(seg):
+                        continue
+                    seg_script = _detect_token_script(seg)
+                    if seg_script == "mixed" or any(ch.isdigit() for ch in seg):
+                        res_md = _resolve_mixed_or_digit_token(seg, seg_script, vocab_by_script, allowed_scripts)
+                        if res_md:
+                            ftxt, fsc, fscore, freason = res_md
+                            suggestions.append({
+                                "line": line_idx,
+                                "start": seg_start,
+                                "end": seg_start + seg_len,
+                                "original": seg,
+                                "script": fsc,
+                                "candidates": [{"text": ftxt, "score": fscore, "reason": freason}],
+                                "severity": "word",
+                            })
+                        continue
+                    if seg_script in allowed_scripts and seg_script in vocab_by_script:
+                        seg_cmp = _strip_diacritics_for_script(seg, seg_script)
+                        if seg_script != "arabic":
+                            seg_cmp = seg_cmp.upper()
+                        if seg_cmp not in vocab_by_script[seg_script] and seg_script == "latin":
+                            fold_hits = latin_fold_idx.get(_fold_latin_diacritics(seg_cmp), [])
+                            if fold_hits:
+                                suggestions.append({
+                                    "line": line_idx,
+                                    "start": seg_start,
+                                    "end": seg_start + seg_len,
+                                    "original": seg,
+                                    "script": "latin",
+                                    "candidates": [
+                                        {"text": _match_case(fh, seg, "latin"), "score": 0.96, "reason": "diacritic"}
+                                        for fh in fold_hits[:3]
+                                    ],
+                                    "severity": "word",
+                                })
                 continue
 
-            # Kasus 2: Token campuran homoglyph (Latin <-> Sirilik <-> Yunani)
-            if tok_script == "mixed":
-                resolved = _resolve_mixed_homoglyph(core, vocab_by_script, allowed_scripts)
+            # Kasus 1 & 2: Token campur angka confusable dan/atau homoglyph (INDONES1A, P0LYESTER, Р0LYESTER, СOTTON)
+            has_digit = any(ch.isdigit() for ch in core)
+            if has_digit or tok_script == "mixed":
+                resolved = _resolve_mixed_or_digit_token(core, tok_script, vocab_by_script, allowed_scripts)
                 if resolved:
-                    fixed_txt, target_sc = resolved
+                    fixed_txt, target_sc, r_score, r_reason = resolved
                     suggestions.append({
                         "line": line_idx,
                         "start": tok_start,
                         "end": tok_end,
                         "original": core,
                         "script": target_sc,
-                        "candidates": [{
-                            "text": fixed_txt,
-                            "score": 0.96,
-                            "reason": "confusable:homoglyph",
-                        }],
+                        "candidates": [{"text": fixed_txt, "score": r_score, "reason": r_reason}],
                         "severity": "word",
                     })
                 continue
@@ -503,16 +681,30 @@ def suggest_corrections(
             if cmp_core in script_vocab:
                 continue
 
-            # Pastikan seluruh karakter di core milik skrip target (hindari tanda hubung/simbol tengah)
             min_alpha_len = 3 if tok_script == "arabic" else 4
             if len(cmp_core) < min_alpha_len or not all(_char_script(ch) == tok_script for ch in cmp_core):
                 continue
 
-            # Batas edit jarak aman sesuai panjang kata per aksara
-            if len(cmp_core) <= (4 if tok_script == "arabic" else 5):
-                eff_max_edit = 1
-            else:
-                eff_max_edit = max_edit
+            # Cek pemulihan diakritik Latin terlebih dahulu (mis. ALVARO -> ÁLVARO, ALGODON -> ALGODÓN)
+            if tok_script == "latin":
+                folded_core = _fold_latin_diacritics(cmp_core)
+                fold_hits = [vw for vw in latin_fold_idx.get(folded_core, []) if vw != cmp_core]
+                if fold_hits:
+                    suggestions.append({
+                        "line": line_idx,
+                        "start": tok_start,
+                        "end": tok_end,
+                        "original": core,
+                        "script": "latin",
+                        "candidates": [
+                            {"text": _match_case(vw, core, "latin"), "score": 0.96, "reason": "diacritic"}
+                            for vw in fold_hits[:3]
+                        ],
+                        "severity": "word",
+                    })
+                    continue
+
+            eff_max_edit = 1 if len(cmp_core) <= (4 if tok_script == "arabic" else 5) else max_edit
 
             cands: List[Tuple[float, int, str]] = []
             for vw in script_vocab:
@@ -522,7 +714,6 @@ def suggest_corrections(
                 if dist <= 0 or dist > eff_max_edit:
                     continue
                 sc = _ratio_0_1(cmp_core, vw)
-                # Kata pendek 3-4 huruf dengan 1 edit jarak punya rasio natural ~0.67-0.75
                 if len(cmp_core) <= 3 and dist == 1:
                     eff_min_score = 0.65
                 elif len(cmp_core) == 4 and dist == 1:

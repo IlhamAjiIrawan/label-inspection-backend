@@ -103,6 +103,36 @@ class TestTypoSuggest(unittest.TestCase):
             [],
         )
 
+    def test_slash_compounds_diacritics_and_mixed_digit_confusables(self):
+        # 1. CHICAVEXP/EXTRA -> CHICA/EXP/EXTRA (both check mode & reference mode)
+        res_check = suggest_corrections(
+            "CHICAVEXP/EXTRA\nALVARO\nP0LYESTER 35%P0LYESTER COTTON/P0LYESTER P0LYESTER/",
+            mode="check",
+        )
+        origs_check = {s["original"]: [c["text"] for c in s["candidates"]] for s in res_check["suggestions"]}
+        self.assertIn("CHICAVEXP/EXTRA", origs_check)
+        self.assertEqual(origs_check["CHICAVEXP/EXTRA"][0], "CHICA/EXP/EXTRA")
+        self.assertIn("ALVARO", origs_check)
+        self.assertEqual(origs_check["ALVARO"][0], "ÁLVARO")
+        self.assertIn("P0LYESTER", origs_check)
+        self.assertEqual(origs_check["P0LYESTER"][0], "POLYESTER")
+
+        # 2. Mixed Cyrillic 'Р' + digit '0' -> 'POLYESTER' (\u04200LYESTER -> POLYESTER)
+        res_mix_digit = suggest_corrections("100% \u04200LYESTER", mode="check")
+        self.assertTrue(len(res_mix_digit["suggestions"]) >= 1)
+        self.assertEqual(res_mix_digit["suggestions"][0]["candidates"][0]["text"], "POLYESTER")
+
+        # 3. NFD decomposed accented word in extra_vocab ('A\u0301LVARO') -> restores 'ÁLVARO'
+        res_nfd = suggest_corrections("ALVARO", mode="reference", extra_vocab=["A\u0301LVARO"])
+        self.assertEqual(res_nfd["suggestions"][0]["candidates"][0]["text"], "ÁLVARO")
+
+        # 4. Numeric slash codes like 10/12 tetap terlindungi (bukan typo)
+        res_num = suggest_corrections("10/12 S/10", mode="check")
+        self.assertEqual(res_num["suggestions"], [])
+        num_flags = {f["original"] for f in res_num["flags"] if f["reason"] == "numeric_protected"}
+        self.assertIn("10/12", num_flags)
+        self.assertIn("S/10", num_flags)
+
     def test_performance_under_50ms(self):
         text = "\n".join([
             "100% COTON P0LYESTER",
