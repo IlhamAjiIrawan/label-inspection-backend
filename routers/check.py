@@ -1630,7 +1630,7 @@ def _process_batch_ocr(batch_code: str):
         from app.config import SIMILARITY_ENABLED as _SIM_EN, SIMILARITY_PASS_THRESHOLD as _SIM_THR
     except ImportError:
         _SIM_EN, _SIM_THR = True, 0.85
-    if _SIM_EN and (ref_text_front or ref_text_back or ref_text_fallback):
+    if _SIM_EN and (ref_text_front or ref_text_back or ref_text_fallback or ref_map):
         try:
             from app.compare_text.similarity import compare_batch_by_side
             _summary = compare_batch_by_side(final_slots, _SIM_THR)
