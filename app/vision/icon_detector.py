@@ -839,16 +839,30 @@ def compare_icons(
     label_diffs: list[dict[str, Any]] = []
     pair_count = min(ref_cnt, chk_cnt)
 
+    is_manual_summary = bool(ref_s.get("is_manual"))
+
     for idx in range(pair_count):
         ri = ref_icons[idx]
         ci = chk_icons[idx]
+        rl = ri.get("label")
+        cl = ci.get("label")
+        is_manual_item = bool(is_manual_summary or (isinstance(ri, dict) and ri.get("manual_symbol")))
+
         p_ref = ri.get("patch") if isinstance(ri.get("patch"), np.ndarray) else decode_patch_b64(str(ri.get("patch_b64", "")))
         p_chk = ci.get("patch") if isinstance(ci.get("patch"), np.ndarray) else decode_patch_b64(str(ci.get("patch_b64", "")))
+
+        if p_ref is None and is_manual_item and rl:
+            rl_norm = str(rl).strip().lower()
+            cl_norm = str(cl or "").strip().lower()
+            sc = 1.0 if (cl_norm and rl_norm == cl_norm) else 0.0
+            pair_scores.append(sc)
+            if sc < 1.0:
+                label_diffs.append({"index": idx, "ref": rl or "?", "check": cl or "?", "visual_score": sc})
+            continue
+
         sc = _patch_similarity(p_ref, p_chk) if (p_ref is not None and p_chk is not None) else 0.0
         pair_scores.append(sc)
 
-        rl = ri.get("label")
-        cl = ci.get("label")
         if rl and cl and rl != cl and rl != "Unknown Symbol" and cl != "Unknown Symbol":
             label_diffs.append({"index": idx, "ref": rl, "check": cl, "visual_score": sc})
         elif sc < sim_th:
