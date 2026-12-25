@@ -98,6 +98,17 @@ CASES = [
      "BG: ПОДКЛАДКА 100% ХЛОПОК",
      ["BG: ПОДКЛАДКА 100% ХЛОПОК"],
      "FAIL", None),
+    # DIACRITIC FOLD (Saran #5): Baltik/Polandia/Nordik + varian Ukraina І↔И
+    ("baltic_polish_diacritic_fold_ok",
+     "ET: KASUTADA VAID ÕRNA PESUVAHENDIT LV: NELIETO MĪKSTINĀTĀJU PL: ŁAGODNYCH ZMIĘKCZACZY",
+     "ET: KASUTADA VAID ORNA PESUVAHENDIT LV: NELIETO MIKSTINATAJU PL: LAGODNYCH ZMIEKCZACZY",
+     ["ET: KASUTADA VAID ORNA PESUVAHENDIT LV: NELIETO MIKSTINATAJU PL: LAGODNYCH ZMIEKCZACZY"],
+     "PASS", None),
+    ("ukrainian_i_y_fold_ok",
+     "UK: КОНДИЦІОНЕР ДЛЯ БІЛИЗНИ ТІЛЬКИ М'ЯКІ МИЙНІ ЗАСОБИ",
+     "UK: КОНДИЦИОНЕР ДЛЯ БИЛИЗНИ ТИЛЬКИ М'ЯКИ МИЙНИ ЗАСОБИ",
+     ["UK: КОНДИЦИОНЕР ДЛЯ БИЛИЗНИ ТИЛЬКИ М'ЯКИ МИЙНИ ЗАСОБИ"],
+     "PASS", None),
 ]
 
 
@@ -132,6 +143,16 @@ def main():
     assert _num.get("numeric_diff") is True, f"numeric_diff flag hilang: {_num}"
     print(f"  punct_only: score={_punct['score']} ndiff={len(_punct['diff_details'])} ignored={_punct.get('punct_ignored_count')}")
     print(f"  decimal: score={_num['score']} verdict={_num['verdict']} numeric_diff={_num.get('numeric_diff')}")
+
+    _diac = compare_slot(
+        "ÕRNA MĪKSTINĀTĀJU ŁAGODNYCH БІЛИЗНИ",
+        "ORNA MIKSTINATAJU LAGODNYCH БИЛИЗНИ",
+        ["ORNA MIKSTINATAJU LAGODNYCH БИЛИЗНИ"],
+        THR,
+    )
+    assert _diac["verdict"] == "PASS" and _diac["score"] == 1.0, f"diacritic fold gagal: {_diac}"
+    assert _diac.get("diacritic_diff_count", 0) == 4, f"diacritic_diff_count salah: {_diac}"
+    print(f"  diacritic_fold: score={_diac['score']} mode={_diac.get('diacritic_fold_mode')} count={_diac.get('diacritic_diff_count')}")
 
     # TOLERANSI HURUF KAPITAL (2026-10-09): beda case wajib skor 1.0 dan
     # TANPA diff (semua jalur normalisasi me-uppercase sebelum banding).

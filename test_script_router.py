@@ -306,6 +306,11 @@ def test_tilted_margin_and_truncated_header_recovery():
     )
     assert sk_ru == "cyrillic" and "ПЕРЕДНЯЯ" in best_ru
 
+    best_uk_colon, _, sk_uk_colon = select_best_fallback_candidate(
+        ":", 0.985, [("UК: НЕ ВИКОРИСТОВУВАТИ", 0.865, "cyrillic")]
+    )
+    assert sk_uk_colon == "cyrillic" and "ВИКОРИСТОВУВАТИ" in best_uk_colon
+
     # Tag ukuran margin kiri ("TALLA:", "TAM:") dipindahkan tepat sebelum nilainya
     r_val1 = {"idx": 7, "text": "EXCH/EXTRA", "score": 0.95, "y_min": 210.0, "x_min": 140.0,
               "box": [[140.0, 210.0], [360.0, 210.0], [360.0, 240.0], [140.0, 240.0]]}
@@ -315,6 +320,34 @@ def test_tilted_margin_and_truncated_header_recovery():
               "box": [[140.0, 244.0], [380.0, 244.0], [380.0, 274.0], [140.0, 274.0]]}
     reord_sz = reorder_left_margin_headers([r_val1, r_talla, r_val2])
     assert [r["text"] for r in reord_sz] == ["TALLA:", "EXCH/EXTRA", "CHICA/EXP/EXTRA"]
+
+
+def test_cut_line_mask_and_crop_padding():
+    import cv2
+    import numpy as np
+    from app.ocr.cut_line_mask import mask_scissors_cut_lines
+    from app.ocr.paddle_engine import _prepare_rec_crops
+    from app.ocr.script_router import is_edge_scissors_artifact
+
+    # Gambar sintetis 600x400 terang + garis potong putus-putus di y=540 (90%) + teks di tengah y=300
+    img = np.full((600, 400, 3), 230, dtype=np.uint8)
+    for x in range(20, 380, 45):
+        cv2.rectangle(img, (x, 538), (x + 25, 542), (30, 30, 30), -1)
+    cv2.putText(img, "TEST LINE", (40, 300), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (25, 25, 25), 2)
+
+    cleaned, bands = mask_scissors_cut_lines(img)
+    assert len(bands) == 1
+    assert bands[0][0] <= 540 <= bands[0][1]
+    assert int(cleaned[540, 30].mean()) > 180  # pita garis potong dibersihkan ke warna latar
+    assert int(cleaned[295:305, 40:150].min()) < 80  # teks tengah tidak tersentuh
+
+    assert is_edge_scissors_artifact("8", [[300, 880], [320, 880], [320, 910], [300, 910]], 1000) is True
+    assert is_edge_scissors_artifact("8", [[300, 490], [320, 490], [320, 510], [300, 510]], 1000) is False
+
+    crop = np.full((24, 100, 3), 210, dtype=np.uint8)
+    padded = _prepare_rec_crops([crop], "latin", 1.0, pad_left=2, pad_right=5)
+    assert padded[0].shape == (26, 107, 3)
+    assert crop.shape == (24, 100, 3)
 
 
 if __name__ == "__main__":
@@ -328,4 +361,5 @@ if __name__ == "__main__":
     test_wide_sparse_percent_and_lookalike_headers()
     test_mitigation_k1_k4_consistency()
     test_tilted_margin_and_truncated_header_recovery()
-    print("ALL 10 SCRIPT ROUTER & CRITICAL TESTS PASSED!")
+    test_cut_line_mask_and_crop_padding()
+    print("ALL 11 SCRIPT ROUTER & CRITICAL TESTS PASSED!")

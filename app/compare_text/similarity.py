@@ -102,9 +102,39 @@ _ARABIC_CHAR_MAP = str.maketrans({
     "\u0625": "\u0627",
     "\u0622": "\u0627",
 })
+_DIACRITIC_EXTRA_MAP = str.maketrans({
+    "Ł": "L", "ł": "l",
+    "Ø": "O", "ø": "o",
+    "Đ": "D", "đ": "d",
+    "ß": "ss", "ẞ": "SS",
+    "Æ": "AE", "æ": "ae",
+    "Œ": "OE", "œ": "oe",
+    "І": "И", "і": "и",
+    "Ї": "И", "ї": "и",
+    "Й": "И", "й": "и",
+    "Ё": "Е", "ё": "е",
+})
 
 
-def _normalize_unicode(s: str) -> str:
+def _fold_diacritics_and_homoglyphs(s: str) -> str:
+    """Lipat tanda diakritik Latin/Yunani + stroke (Ł/Ø/Đ) + varian Sirilik І↔И/Ё↔Е."""
+    t = (s or "").translate(_DIACRITIC_EXTRA_MAP)
+    t = "".join(ch for ch in unicodedata.normalize("NFD", t) if unicodedata.category(ch) != "Mn")
+    return unicodedata.normalize("NFKC", t)
+
+
+def _diacritic_fold_mode() -> str:
+    """Baca mode toleransi diakritik: 'warn' (default) | 'tolerant' | 'off'."""
+    try:
+        from app.config import SIMILARITY_DIACRITIC_FOLD as _df  # type: ignore
+        mode = str(_df or "warn").strip().lower()
+    except Exception:
+        import os as _os
+        mode = str(_os.getenv("SIMILARITY_DIACRITIC_FOLD", "warn") or "warn").strip().lower()
+    return mode if mode in ("warn", "tolerant", "off") else "warn"
+
+
+def _normalize_unicode(s: str, fold_diacritics: bool = False) -> str:
     """Normalisasi NFKC + bersihkan kontrol RTL/zero-width + samakan varian huruf & harakat Arab."""
     if not s:
         return ""
@@ -112,12 +142,14 @@ def _normalize_unicode(s: str) -> str:
     t = _BIDI_CTRL_RE.sub("", t)
     t = _ARABIC_MARKS_RE.sub("", t)
     t = t.translate(_ARABIC_CHAR_MAP)
+    if fold_diacritics:
+        t = _fold_diacritics_and_homoglyphs(t)
     return t
 
 
-def normalize_text(s: str) -> str:
+def normalize_text(s: str, fold_diacritics: bool = False) -> str:
     """Normalisasi teks penuh: NFKC + uppercase + collapse whitespace (plan §6.1)."""
-    return " ".join(_normalize_unicode(s or "").upper().split())
+    return " ".join(_normalize_unicode(s or "", fold_diacritics=fold_diacritics).upper().split())
 
 
 def line_tokens(line: str) -> set:
@@ -133,7 +165,7 @@ def line_tokens(line: str) -> set:
 _PUNCT_ALL = re.compile(r'[^\w\s]', re.UNICODE)
 
 
-def normalize_canonical(s: str, keep_decimal: bool = True) -> str:
+def normalize_canonical(s: str, keep_decimal: bool = True, fold_diacritics: bool = False) -> str:
     """Normalisasi toleran tanda baca/spasi untuk scoring compare.
 
     - Normalisasi Unicode NFKC (menyatukan Arabic Presentation Forms & aksen)
@@ -148,7 +180,7 @@ def normalize_canonical(s: str, keep_decimal: bool = True) -> str:
     TIDAK PERNAH raise (gagal -> "").
     """
     try:
-        t = _normalize_unicode(s or "").upper()
+        t = _normalize_unicode(s or "", fold_diacritics=fold_diacritics).upper()
         if keep_decimal:
             # Satukan koma desimal ala Indonesia ("1,5" -> "1.5") dulu,
             # lalu hapus titik yang BUKAN desimal (tepi token / non-digit).
@@ -162,7 +194,7 @@ def normalize_canonical(s: str, keep_decimal: bool = True) -> str:
         return ""
 
 
-def normalize_token(token: str) -> str:
+def normalize_token(token: str, fold_diacritics: bool = False) -> str:
     """
     Normalisasi token lebih agresif untuk mengurangi noise OCR.
 
@@ -170,13 +202,13 @@ def normalize_token(token: str) -> str:
 
     Dipakai oleh line_tokens_v2 (improvement presisi).
     """
-    t = _normalize_unicode(token or "").upper().strip()
+    t = _normalize_unicode(token or "", fold_diacritics=fold_diacritics).upper().strip()
     # Strip semua non-alphanumeric
     t = _PUNCT_ALL.sub("", t)
     return t.strip()
 
 
-def line_tokens_v2(line: str) -> set:
+def line_tokens_v2(line: str, fold_diacritics: bool = False) -> set:
     """
     Token 1 baris (v2): pecah spasi, normalize setiap token.
 
@@ -187,9 +219,9 @@ def line_tokens_v2(line: str) -> set:
     "PT. MAJU JAYA (50 KG)" → {"PT", "MAJU", "JAYA", "50", "KG"}
     """
     return {
-        normalize_token(t)
+        normalize_token(t, fold_diacritics=fold_diacritics)
         for t in (line or "").split()
-        if normalize_token(t)
+        if normalize_token(t, fold_diacritics=fold_diacritics)
     }
 
 
@@ -250,8 +282,9 @@ def _evaluate(ref_text: str, slot_cleaned: str, slot_lines: list) -> dict:
 
     Returns: {"full_ratio","line_f1","score","matched"}
     """
-    norm_ref = normalize_text(ref_text)
-    norm_slot = normalize_text(slot_cleaned)
+    fold = (_diacritic_fold_mode() != "off")
+    norm_ref = normalize_text(ref_text, fold_diacritics=fold)
+    norm_slot = normalize_text(slot_cleaned, fold_diacritics=fold)
 
     # Fast path identik (kasus paling umum PASS) — hindari line matching penuh.
     if norm_ref and norm_ref == norm_slot:
@@ -265,8 +298,8 @@ def _evaluate(ref_text: str, slot_cleaned: str, slot_lines: list) -> dict:
     canon_on, keep_dec = _canonical_flags()
     canon_ref = canon_slot = ""
     if canon_on:
-        canon_ref = normalize_canonical(ref_text, keep_dec)
-        canon_slot = normalize_canonical(slot_cleaned, keep_dec)
+        canon_ref = normalize_canonical(ref_text, keep_dec, fold_diacritics=fold)
+        canon_slot = normalize_canonical(slot_cleaned, keep_dec, fold_diacritics=fold)
         if canon_ref and canon_ref == canon_slot:
             ref_n = len([ln for ln in (ref_text or "").upper().splitlines() if line_tokens(ln)])
             return {"full_ratio": 1.0, "line_f1": 1.0, "score": 1.0, "matched": ref_n}
@@ -298,8 +331,8 @@ def _evaluate(ref_text: str, slot_cleaned: str, slot_lines: list) -> dict:
     slot_lines_use = slot_lines or (slot_cleaned or "").splitlines()
 
     # ★ IMPROVEMENT: Gunakan line_tokens_v2 (strip ALL punctuation)
-    ref_toks = [(line_tokens_v2(ln), ln) for ln in ref_lines if line_tokens_v2(ln)]
-    slot_toks = [(line_tokens_v2(ln), ln) for ln in slot_lines_use if line_tokens_v2(ln)]
+    ref_toks = [(line_tokens_v2(ln, fold_diacritics=fold), normalize_text(ln, fold_diacritics=fold)) for ln in ref_lines if line_tokens_v2(ln, fold_diacritics=fold)]
+    slot_toks = [(line_tokens_v2(ln, fold_diacritics=fold), normalize_text(ln, fold_diacritics=fold)) for ln in slot_lines_use if line_tokens_v2(ln, fold_diacritics=fold)]
 
     matched_ref = 0
     used_slot_idx: set[int] = set()
@@ -347,17 +380,42 @@ def _evaluate(ref_text: str, slot_cleaned: str, slot_lines: list) -> dict:
             "score": score, "matched": matched_ref}
 
 
-def _is_punct_only_diff(a: str, b: str, keep_decimal: bool = True) -> bool:
-    """True bila dua baris sama persis modulo tanda baca/spasi/case.
+def _is_punct_only_diff(a: str, b: str, keep_decimal: bool = True, fold_diacritics: bool = False) -> bool:
+    """True bila dua baris sama persis modulo tanda baca/spasi/case (dan opsional diakritik).
 
     "HELLO WORLD." vs "HELLO WORLD" -> True (diabaikan).
     "1.5 KG" vs "15 KG" (keep_decimal) -> False (tetap ditampilkan).
     """
     try:
-        ca, cb = normalize_canonical(a, keep_decimal), normalize_canonical(b, keep_decimal)
+        ca = normalize_canonical(a, keep_decimal, fold_diacritics=fold_diacritics)
+        cb = normalize_canonical(b, keep_decimal, fold_diacritics=fold_diacritics)
         return bool(ca) and ca == cb
     except Exception:
         return False
+
+
+def _count_diacritic_diffs(ref_text: str, slot_cleaned: str, keep_decimal: bool = True) -> int:
+    """Hitung jumlah pasangan kata yang berbeda diakritik/aksen atau varian Sirilik І↔И."""
+    try:
+        rc = Counter(normalize_canonical(ref_text, keep_decimal, fold_diacritics=False).split())
+        cc = Counter(normalize_canonical(slot_cleaned, keep_decimal, fold_diacritics=False).split())
+        only_ref = rc - cc
+        only_chk = cc - rc
+        if not only_ref or not only_chk:
+            return 0
+        f_ref: Counter = Counter()
+        for tok, cnt in only_ref.items():
+            ft = _fold_diacritics_and_homoglyphs(tok)
+            if ft:
+                f_ref[ft] += cnt
+        f_chk: Counter = Counter()
+        for tok, cnt in only_chk.items():
+            ft = _fold_diacritics_and_homoglyphs(tok)
+            if ft:
+                f_chk[ft] += cnt
+        return int(sum((f_ref & f_chk).values()))
+    except Exception:
+        return 0
 
 
 def _content_gate_flags() -> tuple:
@@ -432,9 +490,10 @@ def unexplained_orphan_fraction(ref_text: str, slot_cleaned: str) -> tuple:
     """
     try:
         _digit_re = re.compile(r"\d")
+        fold = (_diacritic_fold_mode() != "off")
         _, keep_dec = _canonical_flags()
-        ref_toks = normalize_canonical(ref_text, keep_dec).split()
-        slot_toks = normalize_canonical(slot_cleaned, keep_dec).split()
+        ref_toks = normalize_canonical(ref_text, keep_dec, fold_diacritics=fold).split()
+        slot_toks = normalize_canonical(slot_cleaned, keep_dec, fold_diacritics=fold).split()
         total = max(len(ref_toks), len(slot_toks))
         if total == 0:
             return 0.0, 0, 0
@@ -503,11 +562,12 @@ def _build_diff_details(
             return [], 0
 
         canon_on, keep_dec = _canonical_flags()
+        fold_mode = _diacritic_fold_mode()
 
         def _keep_entry(dtype: str, r, s) -> bool:
             # Filter punct-only: hanya untuk "changed" dua sisi + flag aktif.
             if canon_on and dtype == "changed" and r and s:
-                if _is_punct_only_diff(r, s, keep_dec):
+                if _is_punct_only_diff(r, s, keep_dec, fold_diacritics=(fold_mode == "tolerant")):
                     return False
             return True
 
@@ -650,10 +710,12 @@ def compare_slot(
             "compare_engine": _engine_name,
         }
         # Tidak ada reference (kosong / null) → SKIP.
+        fold_mode = _diacritic_fold_mode()
         if not (ref_text or "").strip():
             return {**base, "verdict": "SKIP", "score": None, "reason": "no_reference_text",
                     "diff_details": [], "punct_ignored_count": 0, "numeric_diff": False,
-                    "unexplained_orphans": 0}
+                    "unexplained_orphans": 0, "diacritic_diff_count": 0,
+                    "diacritic_fold_mode": fold_mode}
 
         # Reference memang label kosong ('none') → Check wajib ikut kosong (PASS),
         # bila Check justru berisi teks cetak → FAIL (salah cetak / label terbalik).
@@ -662,7 +724,8 @@ def compare_slot(
                 return {**base, "ref_lines": 0, "verdict": "PASS", "score": 1.0,
                         "reason": "blank_match", "diff_details": [],
                         "punct_ignored_count": 0, "numeric_diff": False,
-                        "unexplained_orphans": 0}
+                        "unexplained_orphans": 0, "diacritic_diff_count": 0,
+                        "diacritic_fold_mode": fold_mode}
             unexpected_lines = lines if lines else [
                 ln.strip() for ln in (slot_cleaned or "").splitlines() if ln.strip()
             ]
@@ -676,7 +739,8 @@ def compare_slot(
                         "check_text": ln,
                     } for i, ln in enumerate(unexpected_lines[:20])],
                     "punct_ignored_count": 0, "numeric_diff": False,
-                    "unexplained_orphans": len(unexpected_lines)}
+                    "unexplained_orphans": len(unexpected_lines),
+                    "diacritic_diff_count": 0, "diacritic_fold_mode": fold_mode}
 
         # Slot kosong / gagal / 'none' → FAIL (reference jelas ada teks).
         if _is_no_text(slot_cleaned or "") and not lines:
@@ -689,7 +753,8 @@ def compare_slot(
                         "check_text": None,
                     } for i, ln in enumerate((ref_text or "").upper().splitlines()) if ln.strip()],
                     "punct_ignored_count": 0, "numeric_diff": False,
-                    "unexplained_orphans": 0}
+                    "unexplained_orphans": 0, "diacritic_diff_count": 0,
+                    "diacritic_fold_mode": fold_mode}
 
         # Defensive truncate untuk teks sangat panjang (>10K char / >200 baris)
         # REVIEW_FLOW_COMPARE_FRONT_BACK_PLAN (2026-10-05) §5.3 Optimasi 2.
@@ -738,6 +803,9 @@ def compare_slot(
         except Exception:
             pass
 
+        _, _keep_dec_dd = _canonical_flags()
+        diacritic_diff_count = _count_diacritic_diffs(_ref_safe, _slot_safe, _keep_dec_dd) if fold_mode != "off" else 0
+
         return {
             **base,
             "verdict": verdict,
@@ -748,6 +816,8 @@ def compare_slot(
             "punct_ignored_count": int(punct_ignored or 0),
             "numeric_diff": bool(numeric_diff),
             "unexplained_orphans": unexplained_orphans,
+            "diacritic_diff_count": int(diacritic_diff_count),
+            "diacritic_fold_mode": fold_mode,
         }
     except Exception as e:
         return {
@@ -763,6 +833,8 @@ def compare_slot(
             "punct_ignored_count": 0,
             "numeric_diff": False,
             "unexplained_orphans": 0,
+            "diacritic_diff_count": 0,
+            "diacritic_fold_mode": "warn",
             "compare_engine": "difflib",
         }
 

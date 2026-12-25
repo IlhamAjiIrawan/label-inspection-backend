@@ -133,7 +133,7 @@ _RTL_ARABIC_HEADER_START_RE = re.compile(r"^\s*[:.]\s*(AR|АР|АR)(?:\s+(.*))?$
 _CUT_LINE_RE = re.compile(
     r"^(?:[\s\-xX×*>_=.|/\\\u2013\u2014\u2212\u2700-\u2704]+|(?=.*[\-\u2013\u2014\u2212_])[\s\-xXyY×*>_=.|/\\\u2013\u2014\u2212\u2700-\u2704]+)$"
 )
-_SCISSORS_SOLO_RE = re.compile(r"^[yY\u2700-\u2704]$")
+_SCISSORS_SOLO_RE = re.compile(r"^[yY8\u2700-\u2704]$")
 _PAGE_LINE_RE = re.compile(r"^\s*page\s*\d+\s*/\s*\d+\s*$", re.IGNORECASE)
 _PURE_NUM_META_RE = re.compile(r"^\s*(?:RN#|CA#|\d+(?:[.,/]\d+)?%?)\b", re.IGNORECASE)
 
@@ -762,8 +762,13 @@ def select_best_fallback_candidate(
         if latin_score < 0.78 or latin_corrupt:
             if cand_sc >= max(0.70, latin_score - 0.05) and len(nt) >= len(latin_text.strip()):
                 wins = True
-        elif latin_zero_alpha and len(nt) >= len(latin_text.strip()) + 3:
-            if cand_sc >= max(0.75, latin_score - 0.05):
+        elif (
+            latin_zero_alpha
+            and cc.get(cand_sk, 0) >= 4
+            and purity >= 0.75
+            and len(nt) >= len(latin_text.strip()) + 3
+        ):
+            if cand_sc >= 0.75:
                 wins = True
         elif (
             latin_sparse_alpha
@@ -773,7 +778,7 @@ def select_best_fallback_candidate(
         ):
             # Pass-1 Latin hanya membaca <=4 huruf (mis. "R: :", "G: A: 87%", ": 100%")
             # sementara model skrip target memulihkan >=6 huruf murni dengan skor kuat.
-            if cand_sc >= max(0.84, latin_score - 0.06):
+            if cand_sc >= 0.80:
                 wins = True
         elif neighbor_script and cand_sk == neighbor_script and purity >= 0.75:
             if cand_sc >= latin_score - 0.02:

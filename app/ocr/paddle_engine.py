@@ -982,24 +982,54 @@ def _merge_arabic_missing_percents(latin_text: str, arabic_text: str) -> str:
     return " ".join(missing) + " " + arabic_text
 
 
-def _prepare_rec_crops(crops: list, skey: str, arabic_upscale: float) -> list:
-    """Upscale bicubic ringan khusus crop Arab berukuran kecil agar titik huruf jelas."""
-    if skey != "arabic" or arabic_upscale <= 1.01 or not crops:
+def _pad_one_rec_crop(crop, pad_left: int, pad_right: int):
+    """Tambah padding latar tipis di tepi crop agar karakter ujung (mis. '/') tak menempel batas kotak."""
+    if crop is None or not hasattr(crop, "shape") or len(crop.shape) < 2:
+        return crop
+    if pad_left <= 0 and pad_right <= 0:
+        return crop
+    import cv2
+
+    return cv2.copyMakeBorder(
+        crop,
+        1,
+        1,
+        max(0, int(pad_left)),
+        max(0, int(pad_right)),
+        cv2.BORDER_REPLICATE,
+    )
+
+
+def _prepare_rec_crops(
+    crops: list,
+    skey: str,
+    arabic_upscale: float,
+    pad_left: int = 0,
+    pad_right: int = 0,
+) -> list:
+    """Siapkan crop pengenalan: upscale Arab kecil bila perlu + padding horizontal tepi."""
+    if not crops:
+        return crops
+    do_arab_up = (skey == "arabic" and arabic_upscale > 1.01)
+    do_pad = (pad_left > 0 or pad_right > 0)
+    if not do_arab_up and not do_pad:
         return crops
     try:
         import cv2
 
-        scale = min(float(arabic_upscale), 2.0)
+        scale = min(float(arabic_upscale), 2.0) if do_arab_up else 1.0
         out = []
         for crop in crops:
             if crop is None or not hasattr(crop, "shape") or len(crop.shape) < 2:
                 out.append(crop)
                 continue
-            h, w = crop.shape[:2]
-            if 0 < h < 44 and w <= 1200:
-                out.append(cv2.resize(crop, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_CUBIC))
-            else:
-                out.append(crop)
+            cur = crop
+            h, w = cur.shape[:2]
+            if do_arab_up and 0 < h < 44 and w <= 1200:
+                cur = cv2.resize(cur, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_CUBIC)
+            if do_pad:
+                cur = _pad_one_rec_crop(cur, pad_left, pad_right)
+            out.append(cur)
         return out
     except Exception:
         return crops
@@ -1048,6 +1078,19 @@ def extract_multiscript_from_bytes(
     fallback_langs = list(getattr(_cfg, "RAPIDOCR_MULTISCRIPT_FALLBACKS_LIST", ["cyrillic", "el", "arabic"]))
     score_min = float(getattr(_cfg, "RAPIDOCR_SCRIPT_SCORE_MIN", 0.82) or 0.82)
     arabic_upscale = float(getattr(_cfg, "RAPIDOCR_ARABIC_UPSCALE", 1.5) or 1.5)
+    pad_left = int(getattr(_cfg, "RAPIDOCR_CROP_PAD_LEFT", 2) or 0)
+    pad_right = int(getattr(_cfg, "RAPIDOCR_CROP_PAD_RIGHT", 5) or 0)
+    cut_mask_on = bool(getattr(_cfg, "OCR_CUT_LINE_MASK_ENABLED", True))
+
+    det_img = img
+    if cut_mask_on:
+        try:
+            from app.ocr.cut_line_mask import mask_scissors_cut_lines
+
+            det_img, _cut_bands = mask_scissors_cut_lines(img)
+        except Exception as cm_err:
+            logger.debug(f"[OCR CUT MASK] skipped: {cm_err}")
+            det_img = img
 
     hints = script_hints
     if hints is None and reference_text is not None:
@@ -1063,7 +1106,7 @@ def extract_multiscript_from_bytes(
 
         t1 = time.perf_counter()
         try:
-            ori_img = det_eng.load_img(img)
+            ori_img = det_eng.load_img(det_img)
             prep_img, op_record = det_eng.preprocess_img(ori_img)
             crops, det_res = det_eng.detect_and_crop(prep_img, op_record)
         except Exception as e:
@@ -1076,7 +1119,7 @@ def extract_multiscript_from_bytes(
                         text_score=RAPIDOCR_TEXT_SCORE,
                         unclip_ratio=RAPIDOCR_UNCLIP_RATIO,
                     )
-                    ori_img = cpu_eng.load_img(img)
+                    ori_img = cpu_eng.load_img(det_img)
                     prep_img, op_record = cpu_eng.preprocess_img(ori_img)
                     crops, det_res = cpu_eng.detect_and_crop(prep_img, op_record)
                     det_eng = cpu_eng
@@ -1125,7 +1168,8 @@ def extract_multiscript_from_bytes(
         t_cls = time.perf_counter() - t_cls0
 
         t_rec0 = time.perf_counter()
-        rec_lat = det_eng.recognize_txt(crops)
+        base_rec_crops = _prepare_rec_crops(crops, base_lang, 1.0, pad_left=pad_left, pad_right=pad_right)
+        rec_lat = det_eng.recognize_txt(base_rec_crops)
         t_rec_base = time.perf_counter() - t_rec0
 
         ori_h, ori_w = ori_img.shape[:2]
@@ -1172,7 +1216,13 @@ def extract_multiscript_from_bytes(
                 if rec_mod is None:
                     return
                 scripts_used.add(skey)
-                rec_crops = _prepare_rec_crops([r["crop"] for r in sec_rows], skey, arabic_upscale)
+                rec_crops = _prepare_rec_crops(
+                    [r["crop"] for r in sec_rows],
+                    skey,
+                    arabic_upscale,
+                    pad_left=pad_left,
+                    pad_right=pad_right,
+                )
                 out = rec_mod(TextRecInput(img=rec_crops))
                 for r, nt, ns in zip(sec_rows, out.txts, out.scores):
                     nt_s = str(nt or "").strip()
@@ -1203,7 +1253,13 @@ def extract_multiscript_from_bytes(
                     if rec_mod is None:
                         continue
                     scripts_used.add(skey)
-                    fb_crops = _prepare_rec_crops(raw_fb_crops, skey, arabic_upscale)
+                    fb_crops = _prepare_rec_crops(
+                        raw_fb_crops,
+                        skey,
+                        arabic_upscale,
+                        pad_left=pad_left,
+                        pad_right=pad_right,
+                    )
                     out = rec_mod(TextRecInput(img=fb_crops))
                     for r, nt, ns in zip(fallback_rows, out.txts, out.scores):
                         nt_s = str(nt or "").strip()
@@ -1245,7 +1301,13 @@ def extract_multiscript_from_bytes(
                         if rec_mod is None:
                             continue
                         scripts_used.add(skey)
-                        fb_crops = _prepare_rec_crops(unres_crops, skey, arabic_upscale)
+                        fb_crops = _prepare_rec_crops(
+                            unres_crops,
+                            skey,
+                            arabic_upscale,
+                            pad_left=pad_left,
+                            pad_right=pad_right,
+                        )
                         out = rec_mod(TextRecInput(img=fb_crops))
                         for r, nt, ns in zip(unresolved_rows, out.txts, out.scores):
                             nt_s = str(nt or "").strip()

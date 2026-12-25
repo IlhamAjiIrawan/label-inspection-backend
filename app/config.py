@@ -137,6 +137,9 @@ RAPIDOCR_MULTISCRIPT_FALLBACKS_LIST = [
 RAPIDOCR_SCRIPT_SCORE_MIN = float(os.getenv("RAPIDOCR_SCRIPT_SCORE_MIN", "0.82"))
 RAPIDOCR_CASCADE_SKIP_PERCENT_NUMS = os.getenv("RAPIDOCR_CASCADE_SKIP_PERCENT_NUMS", "true").lower() == "true"
 RAPIDOCR_ARABIC_UPSCALE = max(1.0, float(os.getenv("RAPIDOCR_ARABIC_UPSCALE", "1.5") or 1.5))
+RAPIDOCR_CROP_PAD_LEFT = max(0, int(os.getenv("RAPIDOCR_CROP_PAD_LEFT", "2") or 2))
+RAPIDOCR_CROP_PAD_RIGHT = max(0, int(os.getenv("RAPIDOCR_CROP_PAD_RIGHT", "5") or 5))
+OCR_CUT_LINE_MASK_ENABLED = os.getenv("OCR_CUT_LINE_MASK_ENABLED", "true").lower() == "true"
 
 # ---------------------------------------------------------------------------
 # Surya OCR Multi-Aksara (Latin, Yunani, Sirilik, Arab)
@@ -163,7 +166,7 @@ _CPU_COUNT = _cpu_count_physical_default()
 
 OCR_WARMUP = os.getenv("OCR_WARMUP", "true").lower() == "true"
 # 0 = nonaktif (perilaku lama: gambar original penuh)
-OCR_MAX_SIDE_PX = int(os.getenv("OCR_MAX_SIDE_PX", "2400"))
+OCR_MAX_SIDE_PX = int(os.getenv("OCR_MAX_SIDE_PX", "2600"))
 OCR_DET_LIMIT_SIDE = int(os.getenv("OCR_DET_LIMIT_SIDE", "1920"))
 OCR_SMALL_IMG_UPSCALE = max(1.0, float(os.getenv("OCR_SMALL_IMG_UPSCALE", "1.5") or 1.5))
 OCR_SMALL_IMG_MIN_SIDE = max(0, int(os.getenv("OCR_SMALL_IMG_MIN_SIDE", "800") or 800))
@@ -221,6 +224,7 @@ SIMILARITY_PASS_THRESHOLD = float(os.getenv("SIMILARITY_PASS_THRESHOLD", "0.85")
 # ---------------------------------------------------------------------------
 SIMILARITY_CANONICAL_PUNCT = os.getenv("SIMILARITY_CANONICAL_PUNCT", "true").lower() == "true"
 SIMILARITY_KEEP_DECIMAL = os.getenv("SIMILARITY_KEEP_DECIMAL", "true").lower() == "true"
+SIMILARITY_DIACRITIC_FOLD = (os.getenv("SIMILARITY_DIACRITIC_FOLD", "warn") or "warn").strip().lower()  # warn | tolerant | off
 
 # ---------------------------------------------------------------------------
 # Engine compare teks (2026-10-09 / PLAN_MIGRASI_DIFFLIB_KE_RAPIDFUZZ)
