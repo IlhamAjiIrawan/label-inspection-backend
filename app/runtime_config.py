@@ -72,12 +72,12 @@ VALID_OCR_PROFILES = {
         "recommended": False,
     },
     "surya": {
-        "name": "Surya OCR (Multilingual Transformer)",
-        "description": "SegFormer + Transformer offline untuk multi-aksara ekspor (Latin, Yunani EL, Sirilik RU/BG/KK, Arab AR).",
+        "name": "Surya OCR (Multilingual GPU + Bold & Icon)",
+        "description": "SegFormer + Transformer (CUDA float16 / CPU) untuk multi-aksara (Latin, Yunani, Sirilik, Arab) + deteksi Bold & Icon ISO 3758.",
         "engine": "surya",
         "rec_model": "surya",
         "cascade": False,
-        "speed": "Lambat di CPU (~20-50 detik / crop)",
+        "speed": "Sedang di GPU (~3-8 detik / label), Lambat di CPU (~20-50 detik)",
         "recommended": False,
     },
     "vitstr": {

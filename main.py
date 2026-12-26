@@ -82,7 +82,7 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # R1: warm-up engine di tiap worker OCR agar request pertama ≈ steady-state.
+    # R1: warm-up hanya engine yang aktif di runtime_config agar tidak rebutan VRAM 4 GB.
     try:
         from app import config as _cfg
 
@@ -91,12 +91,25 @@ async def lifespan(app: FastAPI):
                 from app.ocr.executor import OCR_EXECUTOR  # pastikan pool sudah ada
             except Exception:
                 pass
+            active_engine = str(getattr(_cfg, "OCR_ENGINE", "paddle") or "paddle").strip().lower()
             try:
-                from app.ocr.paddle_engine import warmup_engines
+                from app.runtime_config import runtime_config
 
+                active_engine = str(runtime_config.get_config().get("ocr_engine") or active_engine).lower()
+            except Exception:
+                pass
+            try:
                 import asyncio as _aio
 
-                await _aio.to_thread(warmup_engines)
+                if active_engine == "paddle":
+                    from app.ocr.paddle_engine import warmup_engines
+
+                    await _aio.to_thread(warmup_engines)
+                elif active_engine == "surya":
+                    from app.ocr.surya_engine import get_surya_models, is_surya_available
+
+                    if is_surya_available():
+                        await _aio.to_thread(get_surya_models)
             except Exception as e:
                 print(f"[WARMUP] skipped: {e}")
     except Exception as e:

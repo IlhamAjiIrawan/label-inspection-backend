@@ -223,6 +223,73 @@ def test_runtime_config_exposes_ocr_device_and_unloads_on_switch():
             assert mock_unload_v.call_count == 1
 
 
+def test_surya_lang_routing_bold_and_icon_dispatch():
+    import io
+    import cv2
+    import numpy as np
+    from app.ocr import dispatch, surya_engine
+
+    # 1. Dynamic lang routing berdasarkan reference_text / script_hints
+    latin_langs, latin_scripts = surya_engine._resolve_surya_langs(reference_text="70% POLYESTER / 30% COTTON")
+    assert "en" in latin_langs
+    assert "ar" not in latin_langs and "ru" not in latin_langs and "el" not in latin_langs
+    assert latin_scripts == ["latin"]
+
+    multi_langs, multi_scripts = surya_engine._resolve_surya_langs(
+        reference_text="EL: ΠΛΥΣΙΜΟ\nAR: بوليستر"
+    )
+    assert "el" in multi_langs and "ar" in multi_langs
+    assert "el" in multi_scripts and "arabic" in multi_scripts
+
+    # 2. Pipeline Surya -> Bold + Icon via dispatch.extract_label_text_from_bytes
+    canvas = np.full((840, 840, 3), 245, dtype=np.uint8)
+    # Baris 1 tebal (thickness=4), Baris 2-3 tipis (thickness=1) di area interior label
+    cv2.putText(canvas, "IMPORTADO POR:", (160, 220), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (10, 10, 10), 4, cv2.LINE_8)
+    cv2.putText(canvas, "70% polyester regular", (160, 300), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (10, 10, 10), 1, cv2.LINE_8)
+    cv2.putText(canvas, "30% cotton lining", (160, 380), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (10, 10, 10), 1, cv2.LINE_8)
+    # Gambar simbol bak cuci sederhana di area bawah agar icon_detector menangkap 1 icon
+    cv2.polylines(canvas, [np.array([[180, 480], [195, 545], [275, 545], [290, 480]])], False, (10, 10, 10), 3)
+    cv2.line(canvas, (184, 496), (286, 496), (10, 10, 10), 2)
+
+    ok, enc = cv2.imencode(".png", canvas)
+    assert ok
+    img_bytes = enc.tobytes()
+
+    class _FakePolyLine:
+        def __init__(self, text, confidence, polygon):
+            self.text = text
+            self.confidence = confidence
+            self.polygon = polygon
+
+    class _FakePage:
+        text_lines = [
+            _FakePolyLine("IMPORTADO POR:", 0.98, [[150, 182], [500, 182], [500, 236], [150, 236]]),
+            _FakePolyLine("70% polyester regular", 0.95, [[150, 265], [560, 265], [560, 316], [150, 316]]),
+            _FakePolyLine("30% cotton lining", 0.95, [[150, 345], [520, 345], [520, 396], [150, 396]]),
+        ]
+
+    def _fake_surya_once(img, langs, force_cpu=False):
+        surya_engine._active_device = "cuda:0"
+        surya_engine._active_dtype = "float16"
+        return [_FakePage()], 0.01, 0.08
+
+    with mock.patch.object(surya_engine, "_run_surya_once", side_effect=_fake_surya_once):
+        out = dispatch.extract_label_text_from_bytes(
+            img_bytes,
+            ocr_profile="surya",
+            reference_text="IMPORTADO POR:\n70% polyester regular\n30% cotton lining",
+        )
+        assert out["engine"] == "surya"
+        assert out["lines"] == ["IMPORTADO POR:", "70% polyester regular", "30% cotton lining"]
+        assert len(out["line_scores"]) == 3
+        assert len(out["bold_lines"]) == 3
+        assert out["bold_lines"][0]["is_bold"] is True
+        assert out["bold_lines"][1]["is_bold"] is False
+        assert out["bold_lines"][2]["is_bold"] is False
+        assert isinstance(out["icon_summary"], dict)
+        assert out["icon_summary"]["icon_count"] >= 1
+
+
 if __name__ == "__main__":
     test_resolve_ort_device_modes()
     test_runtime_gpu_fallback_marks_cpu()
@@ -231,4 +298,5 @@ if __name__ == "__main__":
     test_instantiate_rapidocr_safe_falls_back_to_cpu_on_provider_drop()
     test_surya_oom_fallback_and_unload()
     test_runtime_config_exposes_ocr_device_and_unloads_on_switch()
-    print("ALL 7 GPU DEVICE, RAPIDOCR & SURYA G2-G4 UNIT TESTS PASSED!")
+    test_surya_lang_routing_bold_and_icon_dispatch()
+    print("ALL 8 GPU DEVICE, RAPIDOCR & SURYA G2-G4 UNIT TESTS PASSED!")

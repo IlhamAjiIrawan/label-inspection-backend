@@ -877,7 +877,7 @@ def _process_single_slot(
         used_pass = 1
         language = "en"
     elif engine == "surya":
-        steps = ["surya_segformer_det3_rec2", "rgb_normalize"]
+        steps = ["surya_segformer_det3_rec2", "rgb_normalize", "bold_icon_vision"]
         attempts = ["surya_multilingual"]
         used_pass = 1
         language = "en"
@@ -899,7 +899,7 @@ def _process_single_slot(
     }
 
     elapsed = time.time() - start
-    if engine == "rapidocr" and text_present is False:
+    if engine in ("rapidocr", "surya") and text_present is False:
         # Kontrak 'none' (§6 plan): jawaban VALID, bukan error.
         status = "success"
         is_empty = False

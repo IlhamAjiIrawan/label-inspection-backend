@@ -167,16 +167,23 @@ def extract_label_text_from_bytes(
         from app.ocr.surya_engine import extract_from_bytes as surya_extract
         from app.ocr.parser import clean_ocr_text
 
-        out = surya_extract(image_bytes)
+        out = surya_extract(
+            image_bytes,
+            reference_text=reference_text,
+            script_hints=script_hints,
+        )
         raw_text = "\n".join(out.get("lines", []))
         cleaned = clean_ocr_text(raw_text)
         text_present = bool(cleaned["cleaned_text"] and cleaned["cleaned_text"].strip())
-        return {
+        res_surya = {
             "engine": "surya",
             "ocr_profile": profile_name,
             "raw_text": cleaned["raw_text"],
             "cleaned_text": cleaned["cleaned_text"] if text_present else "none",
             "lines": cleaned["lines"],
+            "line_scores": out.get("line_scores", []),
+            "bold_lines": out.get("bold_lines", []),
+            "icon_summary": out.get("icon_summary") or {"icon_count": 0, "icons": [], "icon_boxes": [], "labels": [], "formatted_text": "[]"},
             "text_present": text_present,
             "is_empty": False,
             "empty_reason": None if text_present else "no_text_detected",
@@ -185,9 +192,12 @@ def extract_label_text_from_bytes(
             "det_model": "surya_det3",
             "rec_model": "surya_rec2",
             "confidence": _round_conf(out.get("confidence")),
-            "image_scale": 1.0,
+            "image_scale": out.get("image_scale", 1.0),
             "timings": out.get("timings", {}),
         }
+        if "scripts_used" in out:
+            res_surya["scripts_used"] = out["scripts_used"]
+        return res_surya
 
     # Fallback tesseract dari bytes: tulis tempfile lazy hanya saat dipakai.
     import tempfile as _tf
@@ -315,16 +325,23 @@ def extract_label_text(
         from app.ocr.surya_engine import extract_from_path as surya_extract_path
         from app.ocr.parser import clean_ocr_text
 
-        out = surya_extract_path(image_path)
+        out = surya_extract_path(
+            image_path,
+            reference_text=reference_text,
+            script_hints=script_hints,
+        )
         raw_text = "\n".join(out.get("lines", []))
         cleaned = clean_ocr_text(raw_text)
         text_present = bool(cleaned["cleaned_text"] and cleaned["cleaned_text"].strip())
-        return {
+        res_surya = {
             "engine": "surya",
             "ocr_profile": profile_name,
             "raw_text": cleaned["raw_text"],
             "cleaned_text": cleaned["cleaned_text"] if text_present else "none",
             "lines": cleaned["lines"],
+            "line_scores": out.get("line_scores", []),
+            "bold_lines": out.get("bold_lines", []),
+            "icon_summary": out.get("icon_summary") or {"icon_count": 0, "icons": [], "icon_boxes": [], "labels": [], "formatted_text": "[]"},
             "text_present": text_present,
             "is_empty": False,
             "empty_reason": None if text_present else "no_text_detected",
@@ -333,9 +350,12 @@ def extract_label_text(
             "det_model": "surya_det3",
             "rec_model": "surya_rec2",
             "confidence": _round_conf(out.get("confidence")),
-            "image_scale": 1.0,
+            "image_scale": out.get("image_scale", 1.0),
             "timings": out.get("timings", {}),
         }
+        if "scripts_used" in out:
+            res_surya["scripts_used"] = out["scripts_used"]
+        return res_surya
 
     if OCR_ENGINE == "paddle_native":
         from app.ocr.paddle_native_engine import extract_label_text_native
